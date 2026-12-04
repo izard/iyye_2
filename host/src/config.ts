@@ -47,6 +47,14 @@ export interface Config {
 		 * `thinkingModel`, the registry's output cap for `model`. There is no time limit; this bounds only length.
 		 */
 		thinkingMaxTokens: number | null;
+		/**
+		 * The thinking tool's local stand-in (IYYE2_THINKING_LOCAL, owner decision 2026-12-04): a registry model
+		 * on this machine whose template knows `high` and `xhigh`, asked while the other machine's thinking model
+		 * cannot be (or when there is none), only while it is loaded. Null: none.
+		 */
+		thinkingLocal: string | null;
+		/** `max_tokens` for one question to the stand-in, reasoning included (IYYE2_THINKING_LOCAL_MAX_TOKENS). */
+		thinkingLocalMaxTokens: number;
 	};
 	routerPort: number;
 	modelsRegistry: string;
@@ -369,6 +377,8 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
 			thinkingMaxTokens: env.IYYE2_THINKING_MAX_TOKENS
 				? int(env, "IYYE2_THINKING_MAX_TOKENS", 0, 1024, 1_000_000)
 				: null,
+			thinkingLocal: env.IYYE2_THINKING_LOCAL && env.IYYE2_THINKING_LOCAL !== "0" ? env.IYYE2_THINKING_LOCAL : null,
+			thinkingLocalMaxTokens: int(env, "IYYE2_THINKING_LOCAL_MAX_TOKENS", 32_768, 1024, 1_000_000),
 		},
 		routerPort,
 		modelsRegistry: absPath(env.IYYE2_MODELS_REGISTRY || resolve(PROJECT_ROOT, "config/models.json"), cwd),

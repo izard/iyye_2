@@ -135,7 +135,7 @@ import { remindersToolkit } from "./tools/reminders.ts";
 import { toolsReport } from "./tools/report.ts";
 import { sandboxToolkit } from "./tools/sandbox.ts";
 import { selfToolkit } from "./tools/self.ts";
-import { thinkComplete, thinkingToolkit } from "./tools/thinking.ts";
+import { localThinking, thinkComplete, thinkingToolkit } from "./tools/thinking.ts";
 import { visionToolkit } from "./tools/vision.ts";
 import { WEB_TOOLKIT, webFetchTool, webSearchTool } from "./tools/web.ts";
 import { actingOn, VoiceActor } from "./voice/act.ts";
@@ -360,11 +360,21 @@ async function main(): Promise<number> {
 	const thinkingEnergy = {
 		deviceTime: (kind: "chat", ms: number, ref: string) => adenosine.deviceTime(kind, ms, ref),
 	};
+	// The thinking tool's local stand-in (owner decision 2026-12-04): a loaded model here with deep reasoning depths.
+	const thinkingLocal = localThinking(
+		config.remote.thinkingLocal,
+		registry,
+		models,
+		router.url,
+		config.remote.thinkingLocalMaxTokens,
+		log,
+	);
 	const thinkingKit =
 		config.remote.thinkingDailyMax <= 0
 			? null
 			: thinkingRemote
 				? thinkingToolkit({
+						local: thinkingLocal,
 						db,
 						model: thinkingRemote.name,
 						machine: thinkingRemote.endpoint,
@@ -383,6 +393,7 @@ async function main(): Promise<number> {
 					})
 				: remote && remoteSpec
 					? thinkingToolkit({
+							local: thinkingLocal,
 							db,
 							model: remote.name,
 							machine: remote.endpoint,
@@ -396,7 +407,9 @@ async function main(): Promise<number> {
 							away: () => remote.away,
 							energy: thinkingEnergy,
 						})
-					: null;
+					: thinkingLocal
+						? thinkingToolkit({ db, local: thinkingLocal, dailyMax: config.remote.thinkingDailyMax })
+						: null;
 	// Images people send on Telegram (owner decision 2026-10-09): the owner and trusted contacts (effect `trusted`).
 	const visionSpec = config.vision.model ? registry.models.find((m) => m.name === config.vision.model) : undefined;
 	const visionKit =

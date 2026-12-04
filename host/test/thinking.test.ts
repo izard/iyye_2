@@ -8,11 +8,20 @@ import { describe, test } from "node:test";
 import { DeviceSlot } from "../src/kernel/device.ts";
 import { silentLogger } from "../src/log.ts";
 import type { ModelLease, OpResult } from "../src/models/manager.ts";
+import { parseRegistry } from "../src/models/registry.ts";
 import { brokenStream } from "../src/models/stream.ts";
 import { openDb } from "../src/state/db.ts";
 import { toolCallsForScope } from "../src/state/tool-calls.ts";
 import { ToolBroker } from "../src/tools/broker.ts";
-import { type ThinkComplete, type ThinkingDeps, thinkComplete, thinkingToolkit } from "../src/tools/thinking.ts";
+import {
+	type LocalThinking,
+	localThinking,
+	type ThinkComplete,
+	type ThinkingDeps,
+	thinkComplete,
+	thinkingCalls,
+	thinkingToolkit,
+} from "../src/tools/thinking.ts";
 
 type Result = { content: { text: string }[]; isError?: boolean };
 type Exec = (id: string, p: unknown, s: AbortSignal | undefined, u: undefined, c: never) => Promise<Result>;
@@ -236,6 +245,167 @@ describe("ask_thinking_model", () => {
 		setTimeout(() => ac.abort(), 10);
 		assert.equal((await p).content[0]!.text, "Stopped.");
 		assert.ok(r.lease.released);
+	});
+});
+
+/** A local stand-in that records what it was asked (owner decision 2026-12-04). */
+function standIn(over: Partial<LocalThinking> = {}) {
+	const asked: { model: string; question: string; effort: string }[] = [];
+	const l = lease(); // its release must mark this object
+	const local: LocalThinking = {
+		model: "qwen4-35b",
+		acquire: async () => l,
+		ready: () => true,
+		depth: (e) => (e === "xhigh" ? "xhigh" : "high"),
+		complete: async (model, question, _s, effort) => {
+			asked.push({ model, question, effort });
+			return { text: "Five children.", truncated: false };
+		},
+		...over,
+	};
+	return { local, asked, lease: l };
+}
+const unreachable = {
+	acquire: async (): Promise<OpResult> => ({ ok: false, busy: true, message: "mbp is unreachable" }),
+};
+
+describe("ask_thinking_model's local stand-in (owner decision 2026-12-04)", () => {
+	test("while the other machine cannot be asked, the loaded local model answers at high, or xhigh when asked", async () => {
+		const s = standIn();
+		const r = rig({ models: unreachable, local: s.local, dailyMax: 5 });
+		const out = await r.ask("riddle", undefined, "medium");
+		assert.match(
+			out.content[0]!.text,
+			/^The local model answered after \d+ s \(qwen4-35b at reasoning high, standing in because the thinking model on mbp is not available: mbp is unreachable\):\nFive children\.$/,
+		);
+		await r.ask("hard", undefined, "xhigh");
+		await r.ask("plain");
+		await r.ask("quick", undefined, "low");
+		assert.deepEqual(
+			s.asked.map((a) => `${a.model}:${a.effort}`),
+			["qwen4-35b:high", "qwen4-35b:xhigh", "qwen4-35b:high", "qwen4-35b:high"],
+		);
+		assert.ok(s.lease.released);
+		assert.deepEqual(r.asked, [], "the other machine was never asked");
+		assert.equal(r.device.holder, null, "the other machine's device is not taken: the turn holds this one's");
+		// Its answers count toward the one daily limit.
+		await r.ask("fifth");
+		assert.match((await r.ask("sixth")).content[0]!.text, /daily limit is used up \(5 questions\)/);
+	});
+
+	test("the other machine first while it can be asked; a call that failed there is never asked again here", async () => {
+		const s = standIn();
+		const r = rig({ local: s.local });
+		assert.match((await r.ask("q")).content[0]!.text, /^The thinking model answered after/);
+		const failing = rig({
+			local: s.local,
+			complete: async () => {
+				throw new Error("HTTP 500");
+			},
+		});
+		assert.match((await failing.ask("q")).content[0]!.text, /The thinking model on mbp failed: HTTP 500/);
+		assert.deepEqual(s.asked, []);
+	});
+
+	test("a stand-in that is not loaded is said plainly, with both reasons; it is never loaded for this", async () => {
+		const s = standIn({
+			acquire: async (): Promise<OpResult> => ({ ok: false, message: "qwen4-35b is not loaded" }),
+			ready: () => false,
+		});
+		const r = rig({ models: unreachable, local: s.local });
+		assert.match(
+			(await r.ask("q")).content[0]!.text,
+			/^Neither the thinking model on mbp \(mbp is unreachable\) nor the local model qwen4-35b \(qwen4-35b is not loaded\) is available now\. Answer yourself, and say so\.$/,
+		);
+		assert.deepEqual(s.asked, []);
+	});
+
+	test("the turn's note: none while the stand-in can answer; the away note only when neither can", () => {
+		let ready = true;
+		const s = standIn({ ready: () => ready });
+		const r = rig({ away: () => "unreachable", local: s.local });
+		assert.deepEqual(r.tools.notes(["thinking"]), [], "the stand-in answers: nothing to warn about");
+		ready = false;
+		assert.match(r.tools.notes(["thinking"])[0]!.text, /The thinking model on mbp cannot be asked right now/);
+		assert.match(
+			r.tools.definitions[0]!.description,
+			/While mbp cannot be asked, the local model qwen4-35b answers instead, reasoning deeper than in chat \(high, or xhigh for effort xhigh\); the result says which one answered\.$/,
+		);
+	});
+
+	test("with no other machine, the stand-in alone is the thinking model", async () => {
+		let ready = true;
+		const s = standIn({ ready: () => ready });
+		const db = openDb(":memory:");
+		const kit = thinkingToolkit({ db, local: s.local, dailyMax: 3 });
+		const tools = new ToolBroker({ db, toolkits: [kit], log: silentLogger }).forSession({
+			scope: "owner",
+			principal: "owner",
+			trusted: false,
+		});
+		assert.match(tools.definitions[0]!.description, /^Ask the local model qwen4-35b one question/);
+		assert.deepEqual(tools.notes(["thinking"]), []);
+		const started = new Date(Date.now() - 1000).toISOString();
+		const out = await (tools.definitions[0]!.execute as unknown as Exec)(
+			"c",
+			{ question: "riddle", effort: "xhigh" },
+			undefined,
+			undefined,
+			undefined as never,
+		);
+		assert.match(
+			out.content[0]!.text,
+			/^The local model answered after \d+ s \(qwen4-35b at reasoning xhigh\):\nFive children\.$/,
+		);
+		assert.deepEqual(thinkingCalls(db, "owner", started, new Date(Date.now() + 1000).toISOString()), {
+			calls: 1,
+			answered: 1,
+		});
+		ready = false;
+		assert.match(tools.notes(["thinking"])[0]!.text, /cannot be asked right now \(qwen4-35b is not loaded\)/);
+		assert.throws(() => thinkingToolkit({ db, dailyMax: 3 }), /needs the other machine's model or a local one/);
+	});
+
+	test("IYYE2_THINKING_LOCAL: only a local model whose template knows high and xhigh; never one it would load", () => {
+		const reg = parseRegistry(
+			{
+				models_dir: "/m",
+				models: [
+					{
+						name: "q4",
+						file: "q4.gguf",
+						ram_required_gb: 1,
+						startup_s: 1,
+						thinking: "low",
+						reasoning_effort: { off: "off", low: "low", high: "high", xhigh: "xhigh" },
+					},
+					{ name: "g", file: "g.gguf", ram_required_gb: 1, startup_s: 1, thinking: "on" },
+					{
+						name: "lowonly",
+						file: "l.gguf",
+						ram_required_gb: 1,
+						startup_s: 1,
+						reasoning_effort: { low: "low", high: "high" },
+					},
+				],
+			},
+			"/",
+		);
+		const warnings: string[] = [];
+		const log = { ...silentLogger, warn: (m: string) => warnings.push(m) };
+		let loaded = ["g"];
+		const models = { acquire: async () => lease(), loadedNow: () => loaded };
+		for (const name of ["g", "lowonly", "missing"])
+			assert.equal(localThinking(name, reg, models, "http://127.0.0.1:1", 32768, log), null, name);
+		assert.equal(warnings.length, 3);
+		assert.equal(localThinking(null, reg, models, "http://127.0.0.1:1", 32768, log), null);
+		const lt = localThinking("q4", reg, models, "http://127.0.0.1:1", 32768, log)!;
+		assert.equal(lt.depth("low"), "high");
+		assert.equal(lt.depth("medium"), "high");
+		assert.equal(lt.depth("xhigh"), "xhigh");
+		assert.equal(lt.ready(), false);
+		loaded = ["g", "q4"];
+		assert.equal(lt.ready(), true);
 	});
 });
 
