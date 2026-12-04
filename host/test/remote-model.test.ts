@@ -167,7 +167,7 @@ test("the remote model is the registry model's twin, out of the preset; the serv
 		const before = renderPreset(reg);
 		const spec = addRemoteModel(reg, parseRemoteModel("tak@mbp=https://127.0.0.1:1")!, "http://127.0.0.1:8183");
 		assert.equal(spec.name, "tak@mbp");
-		assert.equal(spec.thinking, "on");
+		assert.equal(spec.thinking, "medium", 'a registry "on" is the medium depth');
 		assert.deepEqual(spec.remote, { endpoint: "mbp", proxyUrl: "http://127.0.0.1:8183" });
 		assert.equal(renderPreset(reg), before, "never in the router's preset");
 		assert.deepEqual(serverCliArgs(reg, reg.models[0]!), [

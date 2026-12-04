@@ -62,14 +62,14 @@ test("trimming: large results from earlier turns become stubs; the current turn 
 	assert.equal((msgs[2]!.content as { text: string }[])[0]!.text, BIG, "the input is not modified");
 });
 
-test("the registry's thinking setting: off by default, on or off only", () => {
+test('the registry\'s thinking setting: off by default; "on" is the medium depth; a depth needs reasoning_effort', () => {
 	const sb = sandbox();
 	try {
 		const raw = JSON.parse(readFileSync(sb.registryPath, "utf8"));
 		raw.models[0].thinking = "on";
 		writeFileSync(sb.registryPath, JSON.stringify(raw));
 		const r = loadRegistry(sb.registryPath);
-		assert.equal(r.models[0]!.thinking, "on");
+		assert.equal(r.models[0]!.thinking, "medium");
 		assert.equal(r.models[1]!.thinking, "off");
 		raw.models[0].thinking = "sometimes";
 		writeFileSync(sb.registryPath, JSON.stringify(raw));

@@ -82,6 +82,7 @@ import { systemMemoryProbe } from "./models/memory.ts";
 import { loadRegistry, RegistryError } from "./models/registry.ts";
 import { addRemoteModel, RemoteConfigError, RemoteModels, secretFile } from "./models/remote.ts";
 import { RouterProcess } from "./models/router.ts";
+import { thinkCommand } from "./models/thinking-depth.ts";
 import { MotivationActor, motivationNamed } from "./motivation/actor.ts";
 import { InitiativeLedger, SHARES } from "./motivation/budget.ts";
 import { makeComposer } from "./motivation/compose.ts";
@@ -117,7 +118,7 @@ import { emailInboxReport, spoofNoticesToday } from "./state/email-inbox.ts";
 import type { EventRow } from "./state/events.ts";
 import { getJob } from "./state/jobs.ts";
 import { getKv } from "./state/kv.ts";
-import { seedSelectedModel } from "./state/models.ts";
+import { getThinkingDepth, seedSelectedModel } from "./state/models.ts";
 import { recentSentNote, sentReport } from "./state/sent.ts";
 import { recordIyyeEntry } from "./state/stm.ts";
 import { appendFeed } from "./state/web.ts";
@@ -484,7 +485,7 @@ async function main(): Promise<number> {
 		clockNote: true,
 		db,
 		runtime,
-		thinkingLevel: (m) => thinkingLevelFor(registry, m),
+		thinkingLevel: (m, depth) => thinkingLevelFor(registry, m, depth ? getThinkingDepth(db, depth) : null),
 		stateDir: config.stateDir,
 		identity,
 		log,
@@ -585,7 +586,7 @@ async function main(): Promise<number> {
 		clockNote: true,
 		db,
 		runtime,
-		thinkingLevel: (m) => thinkingLevelFor(registry, m),
+		thinkingLevel: (m, depth) => thinkingLevelFor(registry, m, depth ? getThinkingDepth(db, depth) : null),
 		stateDir: join(config.stateDir, "background"),
 		identity,
 		log,
@@ -1283,6 +1284,7 @@ async function main(): Promise<number> {
 	});
 	const commandExtras = {
 		character,
+		thinking: { command: (args: string[], issuer: string) => thinkCommand(args, issuer, { db, registry }) },
 		maintain: maintenance,
 		moodReport: () =>
 			moodReport(db, new Date(), (scope) => {
@@ -1725,6 +1727,7 @@ function startOwnerConsole(
 							scope: "owner-console",
 							view: { kind: "owner", channel: "console" },
 							model: lease.model,
+							depth: "web",
 							text,
 							signal: current.signal,
 						});

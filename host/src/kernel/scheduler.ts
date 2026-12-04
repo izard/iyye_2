@@ -426,6 +426,8 @@ export class Scheduler {
 				...(mail ? { session: emailSession(job.scope) } : {}),
 				view: mail ?? this.viewFor(event),
 				model: lease.model,
+				// The selection the model came from (a mail is answered with the Telegram one): its reasoning depth.
+				depth: event.channel === "web" ? "web" : "telegram",
 				text: mail ? mailTurnText(event) : messageText(event),
 				signal: abort.signal,
 				// Who asked and the exact route back: a reminder made in this turn can reach only this chat

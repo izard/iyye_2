@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: Apache-2.0
 
 import type { Channel } from "../channels/types.ts";
+import type { ThinkingDepth } from "../models/registry.ts";
 import type { Db } from "./db.ts";
 
 /** The chat channels: each has a selected model that is loaded at startup. */
@@ -18,6 +19,47 @@ export const SELECTION_KEYS: readonly SelectionKey[] = ["web", "telegram", "memo
 
 /** The selections loaded by day and unloaded at night: the chat channels and background work (and the voice, see above). */
 export const DAY_KEYS: readonly SelectionKey[] = ["web", "telegram", "background"];
+
+/**
+ * The selections whose turns run in Pi sessions, so whose reasoning depth the owner may set (`/think`, owner
+ * decision 2026-12-04). A mail is answered under `telegram`, the terminal's console under `web`. Memory and the
+ * voice make direct completions with their own thinking switch.
+ */
+export type DepthKey = "web" | "telegram" | "background";
+export const DEPTH_KEYS: readonly DepthKey[] = ["web", "telegram", "background"];
+
+export interface DepthRow {
+	selection: DepthKey;
+	depth: ThinkingDepth;
+	set_by: string;
+	set_at: string;
+}
+
+/** The owner's reasoning depth for a selection, if they chose one. */
+export function getThinkingDepth(db: Db, key: DepthKey): ThinkingDepth | null {
+	const row = db.prepare("SELECT depth FROM thinking_depth WHERE selection = ?").get(key) as
+		| { depth: ThinkingDepth }
+		| undefined;
+	return row?.depth ?? null;
+}
+
+export function listThinkingDepths(db: Db): DepthRow[] {
+	return db
+		.prepare("SELECT selection, depth, set_by, set_at FROM thinking_depth ORDER BY selection")
+		.all() as DepthRow[];
+}
+
+export function setThinkingDepth(db: Db, key: DepthKey, depth: ThinkingDepth, setBy: string, at: string): void {
+	db.prepare(
+		`INSERT INTO thinking_depth (selection, depth, set_by, set_at) VALUES (?, ?, ?, ?)
+		 ON CONFLICT (selection) DO UPDATE SET depth = excluded.depth, set_by = excluded.set_by, set_at = excluded.set_at`,
+	).run(key, depth, setBy, at);
+}
+
+/** Back to the model's registry default. */
+export function clearThinkingDepth(db: Db, key: DepthKey): boolean {
+	return db.prepare("DELETE FROM thinking_depth WHERE selection = ?").run(key).changes > 0;
+}
 
 /** The model currently selected for a channel or for memory, if any. */
 export function getSelectedModel(db: Db, channel: SelectionKey): string | null {

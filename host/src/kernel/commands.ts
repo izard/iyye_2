@@ -97,6 +97,8 @@ export interface CommandContext {
 	character?: { command(args: string[], by: string): string } | null;
 	/** /mood: the mood from records, with its sources (plan 0.009 CH2). */
 	moodReport?: (() => string) | null;
+	/** /think: the reasoning depth per model selection (owner decision 2026-12-04). */
+	thinking?: { command(args: string[], issuer: string): string } | null;
 	/** /voice …: the shadow voice's samples and the owner's labels (plan 0.009 CH3). */
 	voice?: { command(args: string[], by: string): string } | null;
 	/** /day and /night: day/night status (plan 0.002 L4). */
@@ -116,6 +118,7 @@ const HELP = [
 	"/load <model> — load a model",
 	"/unload <model> — unload a model (refused while in use)",
 	"/use <model> [web|telegram|memory|background|voice] — select the model for a channel (default: both chat channels), memory work, background work or the voice (shadow; it must be loaded, the host never loads it)",
+	"/think — the reasoning depth of each selection's model; /think off|low|medium|high|xhigh|default [web|telegram|background] — set it (default: both chat channels), for a model whose template has depths (others keep their default); applies from the next turn, which rereads the whole conversation",
 	"/router restart — restart the model router",
 	"/contacts — list contacts and their trust",
 	"/trust <contact> — mark a contact as trusted (name, Telegram user id, or id): they may then ask Iyye to message anyone it knows",
@@ -171,6 +174,7 @@ const COMMANDS = new Set([
 	"/load",
 	"/unload",
 	"/use",
+	"/think",
 	"/router",
 	"/contacts",
 	"/trust",
@@ -325,6 +329,11 @@ export async function handleOwnerCommand(text: string, ctx: CommandContext): Pro
 			return {
 				handled: true,
 				reply: ctx.character ? ctx.character.command(args, ctx.issuer) : "the character is not available here",
+			};
+		case "/think":
+			return {
+				handled: true,
+				reply: ctx.thinking ? ctx.thinking.command(args, ctx.issuer) : "reasoning depths are not available here",
 			};
 		case "/mood":
 			return { handled: true, reply: ctx.moodReport ? ctx.moodReport() : "the mood is not available here" };

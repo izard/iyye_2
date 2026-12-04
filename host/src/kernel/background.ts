@@ -248,6 +248,7 @@ export class BackgroundWorker {
 				scope: job.session,
 				view: { kind: "background" },
 				model,
+				depth: "background",
 				text: resume ? RESUME_NOTE : job.prompt,
 				signal: abort.signal,
 			});

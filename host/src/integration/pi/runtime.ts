@@ -20,7 +20,14 @@
 
 import { InMemoryCredentialStore } from "@earendil-works/pi-ai";
 import { ModelRuntime } from "@earendil-works/pi-coding-agent";
-import type { ModelSpec, Registry, ServerArgs } from "../../models/registry.ts";
+import {
+	canThink,
+	type ModelSpec,
+	type Registry,
+	type ServerArgs,
+	THINKING_DEPTHS,
+	type ThinkingDepth,
+} from "../../models/registry.ts";
 
 export const IYYE_PROVIDER = "iyye-local";
 
@@ -64,12 +71,18 @@ export async function createLocalModelRuntime(opts: LocalRuntimeOptions): Promis
 				// Declared as a reasoning model only so Pi sends the switch: `enable_thinking` goes out
 				// explicitly on every request. Some templates (Qwen's) think by default; left unsaid, a reply
 				// can spend its whole output budget thinking. It follows the session's thinking level
-				// (`thinkingLevelFor`: "medium" for a registry "on", else "off"), so Pi's own summaries
+				// (`thinkingLevelFor`: the registry's depth, or the owner's per selection), so Pi's own summaries
 				// (compaction) can go out with thinking off (2026-10-05: an 11-minute thinking summary).
 				reasoning: true,
+				// A model whose template knows reasoning depths (registry `reasoning_effort`) also gets the depth,
+				// in the template's own name; Pi offers only the depths it names (`thinkingLevelMap`).
+				...(m.reasoningEffort ? { thinkingLevelMap: thinkingLevelMap(m.reasoningEffort) } : {}),
 				compat: {
 					thinkingFormat: "chat-template" as const,
-					chatTemplateKwargs: { enable_thinking: { $var: "thinking.enabled" as const } },
+					chatTemplateKwargs: {
+						enable_thinking: { $var: "thinking.enabled" as const },
+						...(m.reasoningEffort ? { reasoning_effort: { $var: "thinking.effort" as const } } : {}),
+					},
 					// A reasoning model would otherwise get its system prompt as role "developer",
 					// which llama.cpp chat templates may not know.
 					supportsDeveloperRole: false,
@@ -86,9 +99,23 @@ export async function createLocalModelRuntime(opts: LocalRuntimeOptions): Promis
 	return runtime;
 }
 
-/** Output tokens per reply: room for reasoning and the answer when the model thinks. */
+/**
+ * Pi's thinking-level map for a template's reasoning depths: a depth the template does not name is null (not
+ * offered), and "off" without a name of its own sends no `reasoning_effort` (the template's default for no
+ * thinking).
+ */
+function thinkingLevelMap(efforts: Partial<Record<ThinkingDepth, string>>): Record<string, string | null | undefined> {
+	const map: Record<string, string | null | undefined> = { minimal: null, max: null };
+	for (const d of THINKING_DEPTHS) {
+		if (d === "off") map.off = efforts.off;
+		else map[d] = efforts[d] ?? null;
+	}
+	return map;
+}
+
+/** Output tokens per reply: room for reasoning and the answer when the model may think. */
 export function outputCap(defaults: ServerArgs, m: ModelSpec): number {
-	return m.thinking === "on"
+	return canThink(m)
 		? Math.min(MAX_OUTPUT_TOKENS_THINKING, Math.floor(slotContext(defaults, m) / 2))
 		: MAX_OUTPUT_TOKENS;
 }
@@ -144,7 +171,15 @@ export function localModel(runtime: ModelRuntime, name: string) {
 	return model;
 }
 
-/** The session thinking level for a registry model: Pi turns it into `enable_thinking` on each request. */
-export function thinkingLevelFor(registry: Registry, model: string): "medium" | "off" {
-	return registry.models.find((m) => m.name === model)?.thinking === "on" ? "medium" : "off";
+/**
+ * The session thinking level for a registry model: Pi turns it into `enable_thinking` (and, for a model with
+ * reasoning depths, `reasoning_effort`) on each request. `chosen` is the owner's depth for the selection the
+ * turn runs under (`/think`); it applies only to a model whose template knows that depth, otherwise the
+ * registry's default does.
+ */
+export function thinkingLevelFor(registry: Registry, model: string, chosen?: ThinkingDepth | null): ThinkingDepth {
+	const m = registry.models.find((x) => x.name === model);
+	if (!m) return "off";
+	if (chosen && m.reasoningEffort && (chosen === "off" || m.reasoningEffort[chosen] !== undefined)) return chosen;
+	return m.thinking;
 }

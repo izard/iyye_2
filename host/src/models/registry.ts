@@ -24,11 +24,17 @@ export interface ModelSpec {
 	description: string;
 	serverArgs: ServerArgs;
 	/**
-	 * Whether the model may reason ("think") before answering. Sent explicitly
-	 * on every request (`chat_template_kwargs.enable_thinking`), because some
-	 * templates think by default. Default "off".
+	 * How deeply the model reasons ("thinks") before answering, by default. Sent explicitly on every request
+	 * (`chat_template_kwargs.enable_thinking`), because some templates think by default. Default "off"; a
+	 * registry "on" is "medium". A level other than "off" or "medium" needs `reasoningEffort`.
 	 */
-	thinking: "off" | "on";
+	thinking: ThinkingDepth;
+	/**
+	 * The reasoning depths the model's chat template knows (registry `reasoning_effort`): each depth Iyye may
+	 * ask for, and the template's own name for it, sent as `chat_template_kwargs.reasoning_effort`. Only a
+	 * model that has it can be given another depth per selection (`/think`, owner decision 2026-12-04).
+	 */
+	reasoningEffort?: Partial<Record<ThinkingDepth, string>>;
 	/** False when the GGUF (or any of its shards) is missing; such a model is listed but cannot load. */
 	available: boolean;
 	/**
@@ -43,6 +49,19 @@ export interface ModelSpec {
 	mmproj?: { path: string; available: boolean };
 }
 
+/** Reasoning depths, in Pi's names for its thinking levels (Pi's "minimal" and "max" are not used). */
+export const THINKING_DEPTHS = ["off", "low", "medium", "high", "xhigh"] as const;
+export type ThinkingDepth = (typeof THINKING_DEPTHS)[number];
+
+export function isThinkingDepth(v: unknown): v is ThinkingDepth {
+	return typeof v === "string" && (THINKING_DEPTHS as readonly string[]).includes(v);
+}
+
+/** True when the model may think at some depth: its default, or one its template knows. */
+export function canThink(m: ModelSpec): boolean {
+	return m.thinking !== "off" || Object.keys(m.reasoningEffort ?? {}).some((d) => d !== "off");
+}
+
 export interface Registry {
 	modelsDir: string;
 	defaults: ServerArgs;
@@ -51,10 +70,33 @@ export interface Registry {
 
 export class RegistryError extends Error {}
 
-function thinking(v: unknown, where: string): "off" | "on" {
-	if (v === undefined) return "off";
-	if (v === "off" || v === "on") return v;
-	throw new RegistryError(`${where} must be "off" or "on"`);
+function thinking(
+	v: unknown,
+	where: string,
+	efforts: Partial<Record<ThinkingDepth, string>> | undefined,
+): ThinkingDepth {
+	if (v === undefined || v === "off") return "off";
+	if (v === "on") {
+		if (efforts && efforts.medium === undefined)
+			throw new RegistryError(`${where}: "on" is "medium", which reasoning_effort lacks`);
+		return "medium";
+	}
+	if (!efforts) throw new RegistryError(`${where} must be "off" or "on" (a depth needs reasoning_effort)`);
+	if (isThinkingDepth(v) && efforts[v] !== undefined) return v;
+	throw new RegistryError(`${where} must be "off", "on" or one of reasoning_effort's depths`);
+}
+
+function reasoningEffort(v: unknown, where: string): Partial<Record<ThinkingDepth, string>> {
+	const o = obj(v, where);
+	const out: Partial<Record<ThinkingDepth, string>> = {};
+	for (const [k, val] of Object.entries(o)) {
+		if (!isThinkingDepth(k)) throw new RegistryError(`${where}: unknown depth ${JSON.stringify(k)}`);
+		const name = str(val, `${where}.${k}`);
+		if (!/^[A-Za-z0-9_-]+$/.test(name)) throw new RegistryError(`${where}.${k} has invalid characters`);
+		out[k] = name;
+	}
+	if (!Object.keys(out).some((d) => d !== "off")) throw new RegistryError(`${where} names no depth but "off"`);
+	return out;
 }
 
 const MODEL_KEYS = new Set([
@@ -66,6 +108,7 @@ const MODEL_KEYS = new Set([
 	"description",
 	"server_args",
 	"thinking",
+	"reasoning_effort",
 	"mmproj",
 ]);
 const TOP_KEYS = new Set(["models_dir", "defaults", "models"]);
@@ -126,6 +169,10 @@ export function parseRegistry(raw: unknown, baseDir: string): Registry {
 		seen.add(name);
 		const file = str(o.file, `${where}.file`);
 		const path = isAbsolute(expandHome(file)) ? expandHome(file) : resolve(modelsDir, file);
+		const efforts =
+			o.reasoning_effort === undefined
+				? undefined
+				: reasoningEffort(o.reasoning_effort, `${where}.reasoning_effort`);
 		const roles = o.roles ?? [];
 		if (!Array.isArray(roles) || !roles.every((r) => typeof r === "string")) {
 			throw new RegistryError(`${where}.roles must be an array of strings`);
@@ -138,7 +185,8 @@ export function parseRegistry(raw: unknown, baseDir: string): Registry {
 			roles,
 			description: o.description === undefined ? "" : str(o.description, `${where}.description`),
 			serverArgs: serverArgs(o.server_args ?? {}, `${where}.server_args`),
-			thinking: thinking(o.thinking, `${where}.thinking`),
+			thinking: thinking(o.thinking, `${where}.thinking`, efforts),
+			...(efforts ? { reasoningEffort: efforts } : {}),
 			available: shardsExist(path),
 			...(o.mmproj === undefined ? {} : { mmproj: projector(str(o.mmproj, `${where}.mmproj`), modelsDir) }),
 		};

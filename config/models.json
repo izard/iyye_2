@@ -39,16 +39,33 @@
 			"server_args": {}
 		},
 		{
-			"name": "gemma-4-31B",
-			"file": "gemma-4-31B-it-qat-UD-Q4_K_XL.gguf",
-			"ram_required_gb": 27,
-			"startup_s": 15,
+			"name": "qwen4-35b",
+			"file": "Qwen4-35B-A3B-UD-Q8_K_XL-00001-of-00002.gguf",
+			"mmproj": "Qwen4-35B-A3B-mmproj-BF16.gguf",
+			"ram_required_gb": 64,
+			"startup_s": 90,
 			"roles": [
 				"chat",
-				"reasoning"
+				"reasoning",
+				"code"
 			],
-			"description": "Large dense Gemma-4 31B, QAT UD-Q4_K_XL (~16G). Google's quantization-aware-training Q4 matches the previous Q8 quality at roughly half the RAM. Alternative to 26B MoE for tasks where dense attention is preferable. Not started by default. Measured ~25.7 GB resident at 64k context (2026-10-02, llama.cpp 11362); tool calling verified.",
-			"server_args": {}
+			"thinking": "low",
+			"reasoning_effort": {
+				"off": "off",
+				"low": "low",
+				"high": "high",
+				"xhigh": "xhigh"
+			},
+			"description": "Qwen4 35B-A3B MoE (plus a 20B n-gram embedding, the second shard) at UD-Q8_K_XL, with vision (mmproj BF16) and MTP speculative decoding from its built-in MTP layer (one token ahead: ~50 t/s decode vs ~38 without, 2026-12-04, llama.cpp a274a3948; needs that build or later). Reasoning depths off/low/high/xhigh per selection with /think; default low. Sampling as Qwen recommends for thinking.",
+			"server_args": {
+				"spec-type": "draft-mtp",
+				"spec-draft-n-max": 1,
+				"repeat-penalty": 1.0,
+				"temp": 1.0,
+				"top-p": 0.95,
+				"top-k": 20,
+				"min-p": 0.0
+			}
 		},
 		{
 			"name": "qwen36-35b",
@@ -182,7 +199,7 @@
 				"chat",
 				"reasoning"
 			],
-			"description": "Gemma-4 31B instruct at Q8_0: higher-precision sibling of gemma-4-31B (QAT Q4). Tool calling verified; ~40 GB resident at 64k context, slowest to answer of the Gemma family.",
+			"description": "Gemma-4 31B instruct at Q8_0: higher-precision sibling of the QAT Q4 build (dropped 2026-12-04). Tool calling verified; ~40 GB resident at 64k context, slowest to answer of the Gemma family.",
 			"server_args": {}
 		},
 		{
@@ -194,20 +211,7 @@
 				"chat",
 				"reasoning"
 			],
-			"description": "Gemma-4 31B instruct, plain Q4_0 quantization (an alternative to the QAT gemma-4-31B). Tool calling verified; ~26 GB resident at 64k context.",
-			"server_args": {}
-		},
-		{
-			"name": "qwen38-27b",
-			"file": "Qwen3.8-27B-UD-Q6_K_M.gguf",
-			"ram_required_gb": 27,
-			"startup_s": 15,
-			"roles": [
-				"chat",
-				"reasoning",
-				"code"
-			],
-			"description": "Qwen3.8 27B (hybrid, reasoning) at UD-Q6_K_M. Tool calling verified; ~25.6 GB resident at 64k context.",
+			"description": "Gemma-4 31B instruct, plain Q4_0 quantization (an alternative to the QAT build, dropped 2026-12-04). Tool calling verified; ~26 GB resident at 64k context.",
 			"server_args": {}
 		},
 		{

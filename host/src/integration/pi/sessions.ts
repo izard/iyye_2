@@ -44,7 +44,9 @@ import {
 } from "@earendil-works/pi-coding-agent";
 import type { SelectionRequest, TurnInfo } from "../../decisions/toolkit-selection.ts";
 import type { Logger } from "../../log.ts";
+import type { ThinkingDepth } from "../../models/registry.ts";
 import type { Db } from "../../state/db.ts";
+import type { DepthKey } from "../../state/models.ts";
 import {
 	emailSession,
 	forgetSession,
@@ -89,8 +91,11 @@ export interface ConversationsDeps {
 	backgroundNotes?: ((scope: string) => string | null) | null;
 	/** Add the current time to every turn's notes, background steps included (`nowNote`). Off in tests. */
 	clockNote?: boolean;
-	/** The thinking level for a model: "medium" for a registry `thinking: on`, else "off". */
-	thinkingLevel?: (model: string) => "medium" | "off";
+	/**
+	 * The thinking level for a model (`thinkingLevelFor`): the registry's default, or the owner's depth for the
+	 * selection the turn runs under (`TurnRequest.depth`) when the model's template knows it.
+	 */
+	thinkingLevel?: (model: string, depth?: DepthKey) => ThinkingDepth;
 	/**
 	 * Toolkit selection, acting (plan 0.004 §3.4). Without it every permitted
 	 * toolkit is declared, as before. With it a person's session starts with the
@@ -114,6 +119,11 @@ export interface TurnRequest {
 	view: ScopeView;
 	/** Registry name of the model this turn must use (bound by the scheduler). */
 	model: string;
+	/**
+	 * The model selection this turn runs under (web, telegram, background), whose reasoning depth the owner may
+	 * set (`/think`, owner decision 2026-12-04). Left out, the model's registry default applies.
+	 */
+	depth?: DepthKey;
 	text: string;
 	signal?: AbortSignal;
 	/** Who asked and where (plan 0.006): tools with a `self` effect reach only this route. */
@@ -304,8 +314,11 @@ export class PiConversations {
 				// Recorded in the transcript as a model change; persist: false keeps global defaults untouched.
 				await session.setModel(localModel(this.d.runtime, req.model), { persist: false });
 			}
-			// The model's thinking (registry `thinking`), as the session level Pi turns into `enable_thinking`.
-			const level = this.d.thinkingLevel(req.model);
+			// The model's thinking (registry `thinking`, or the owner's depth for this selection), as the session
+			// level Pi turns into `enable_thinking` and, for a model with reasoning depths, `reasoning_effort`. A
+			// change of depth changes the system prompt such a template renders, so that turn reprocesses the whole
+			// conversation.
+			const level = this.d.thinkingLevel(req.model, req.depth);
 			if (session.thinkingLevel !== level) session.setThinkingLevel(level);
 		} catch (err) {
 			return { ok: false, reason: "error", message: (err as Error).message };
@@ -618,7 +631,9 @@ function contextHook(recall: TurnState): ExtensionFactory {
 		pi.on("before_provider_request", (event) => {
 			if (!recall.noThinking || typeof event.payload !== "object" || event.payload === null) return undefined;
 			const payload = event.payload as { chat_template_kwargs?: Record<string, unknown> };
-			return { ...payload, chat_template_kwargs: { ...payload.chat_template_kwargs, enable_thinking: false } };
+			// A depth beside thinking off is a conflict some templates refuse (Qwen4); without one, it is off.
+			const { reasoning_effort: _depth, ...kwargs } = payload.chat_template_kwargs ?? {};
+			return { ...payload, chat_template_kwargs: { ...kwargs, enable_thinking: false } };
 		});
 		pi.on("context", (event) => {
 			const messages = trimEarlierToolResults(event.messages);
