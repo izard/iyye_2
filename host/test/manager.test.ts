@@ -77,6 +77,19 @@ describe("model manager", () => {
 		assert.match(r.message, /small-2 needs 1 GB but only 0\.5 GB is available/);
 	});
 
+	test("with load-mode none the OS figure already excludes loaded models, so they are not subtracted again", async () => {
+		await rig.manager.stop();
+		rig.db.close();
+		rig = await managerRig(sb, { loadMode: "none" });
+		await rig.manager.start(); // "small" (1 GB) is loaded
+		rig.ram.gb = 1.5;
+		assert.equal((await rig.manager.load("small-2", "owner")).ok, true);
+		await rig.manager.unload("small-2", "owner");
+		rig.ram.gb = 0.5;
+		const r = await rig.manager.load("small-2", "owner");
+		assert.match(r.message, /small-2 needs 1 GB but only 0\.5 GB is available; loaded: small$/);
+	});
+
 	test("the host enforces the loaded-model cap instead of letting the router evict", async () => {
 		await rig.manager.start();
 		assert.equal((await rig.manager.load("small-2", "owner")).ok, true);

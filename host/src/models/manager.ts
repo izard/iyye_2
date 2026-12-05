@@ -490,7 +490,13 @@ export class ModelManager {
 		// reclaimable (measured: loading gemma-4-E4B, 8.9 GB resident, lowered the
 		// figure by only 2.7 GB). Subtract each loaded model's registry size as well;
 		// this over-reserves somewhat, which is the safe direction.
-		const heldGb = loaded.reduce((sum, m) => sum + (findModel(this.d.registry, m)?.ramRequiredGb ?? 0), 0);
+		// With `--load-mode none` the weights are read into allocated memory, not mapped from the file, so the
+		// OS figure already excludes loaded models (measured on the Spark, 2026-12-05: qwen4-35b resident and
+		// MemAvailable 34.6 GB; subtracting its 64 GB again refused a 9 GB load with 34 GB really free).
+		const heldGb =
+			this.d.loadMode === "none"
+				? 0
+				: loaded.reduce((sum, m) => sum + (findModel(this.d.registry, m)?.ramRequiredGb ?? 0), 0);
 		const available = reclaimable - heldGb;
 		if (spec.ramRequiredGb > available) {
 			const held = loaded.map((m) => `${m} (${findModel(this.d.registry, m)?.ramRequiredGb ?? "?"} GB)`);
@@ -499,9 +505,11 @@ export class ModelManager {
 				name,
 				requestedBy,
 				`${name} needs ${spec.ramRequiredGb} GB but only ${Math.max(available, 0).toFixed(1)} GB is available` +
-					(held.length > 0
-						? ` (${reclaimable.toFixed(1)} GB reclaimable minus ${heldGb} GB for loaded models); loaded: ${held.join(", ")}`
-						: ""),
+					(held.length === 0
+						? ""
+						: heldGb > 0
+							? ` (${reclaimable.toFixed(1)} GB reclaimable minus ${heldGb} GB for loaded models); loaded: ${held.join(", ")}`
+							: `; loaded: ${loaded.join(", ")}`),
 			);
 		}
 		const r = await this.recordOp("load", name, requestedBy, () => this.loadAndVerify(spec));
