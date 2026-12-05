@@ -54,6 +54,8 @@ interface MailOpts {
 	results?: string | null;
 	/** Put the results below the sender's own Received header (as a sender would forge them). */
 	resultsBelow?: boolean;
+	/** Put the results above the receiving server's Received header (Hostinger since late 2026). */
+	resultsAbove?: boolean;
 	authserv?: string;
 	by?: string;
 	headers?: string[];
@@ -69,10 +71,11 @@ function raw(o: MailOpts): string {
 	const lines = [
 		`Return-Path: <${o.from}>`,
 		`Delivered-To: ${OWN}`,
+		...(o.resultsAbove ? ar : []),
 		`Received: from mail.${domain} (mail.${domain} [192.0.2.1])`,
 		`\tby ${o.by ?? MX} (mx.hostinger.com) with ESMTPS id 4j5C`,
 		`\tfor <${OWN}>; Thu, 15 Oct 2026 16:08:29 +0000 (UTC)`,
-		...(o.resultsBelow ? [] : ar),
+		...(o.resultsBelow || o.resultsAbove ? [] : ar),
 		`Received: by mail.${domain} with SMTP id 1; Thu, 15 Oct 2026 09:08:29 -0700`,
 		...(o.resultsBelow ? ar : []),
 		...(o.headers ?? []),
@@ -115,6 +118,8 @@ describe("reading a mail (plan 0.015)", () => {
 			(await readMail(raw({ from: "a@b.org", results: "spf=pass smtp.mailfrom=a@b.org" }), AUTHSERV)).authenticated,
 			false,
 		);
+		// The receiving server's results above its own Received line (Hostinger, 2026-12-05).
+		assert.equal((await readMail(raw({ from: "a@b.org", resultsAbove: true }), AUTHSERV)).authenticated, true);
 		// A subdomain's signature aligns (relaxed).
 		assert.equal(
 			(await readMail(raw({ from: "a@mail.b.org", results: "dkim=pass header.d=b.org" }), AUTHSERV)).authenticated,
@@ -129,6 +134,11 @@ describe("reading a mail (plan 0.015)", () => {
 		// The sender's own "Authentication-Results" under its Received line, with our server's name.
 		const forged = raw({ from: "boss@corp.example", resultsBelow: true });
 		assert.equal((await readMail(forged, AUTHSERV)).authenticated, false);
+		assert.equal(
+			await no({ from: "boss@corp.example", resultsAbove: true, authserv: "mx.attacker.example" }),
+			false,
+			"results above the Received line from another server",
+		);
 		assert.equal(
 			await no({ from: "boss@corp.example", authserv: "mx.attacker.example" }),
 			false,

@@ -9,8 +9,9 @@
  * - **Authentication** is the receiving server's verdict, never the sender's:
  *   only an `Authentication-Results` header whose authserv-id is the host the
  *   topmost `Received` header names (`by <host>`), that host one of the
- *   provider's (`authservSuffix`, e.g. `hostinger.io`), and nothing below the
- *   second `Received` (headers the sender wrote are further down). The From
+ *   provider's (`authservSuffix`, e.g. `hostinger.io`), above or below that
+ *   `Received` but nothing below the second one (headers the sender wrote are
+ *   further down). The From
  *   address is genuine when DMARC passed for its domain, or DKIM passed for a
  *   domain aligned with it. SPF alone is not enough: it vouches for the
  *   envelope sender, not the From a person reads.
@@ -130,9 +131,11 @@ export function authentication(
 	const suffix = authservSuffix.toLowerCase().replace(/^\./, "");
 	if (!first || !by || !(by === suffix || by.endsWith(`.${suffix}`)))
 		return { ok: false, summary: `not received by ${suffix}` };
+	// The receiving server writes its results just above or just below its own Received line (Hostinger moved
+	// them above in late 2026); everything above the second Received is the receiving side's, never the sender's.
 	const end = received[1]?.i ?? email.headers.length;
 	const ar = email.headers
-		.slice(first.i + 1, end)
+		.slice(0, end)
 		.find(
 			(h) =>
 				h.key === "authentication-results" && h.value.split(";")[0]?.trim().split(/\s+/)[0]?.toLowerCase() === by,
