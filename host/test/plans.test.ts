@@ -13,7 +13,7 @@ import { WebChatAdapter } from "../src/channels/web/adapter.ts";
 import { commitmentsOfReply } from "../src/decisions/reply-review.ts";
 import { handleOwnerCommand } from "../src/kernel/commands.ts";
 import { CommitmentClock } from "../src/kernel/commitments.ts";
-import { openPlansNote, PLAN_ORIGIN, PlanRunner } from "../src/kernel/plans.ts";
+import { openPlansNote, PLAN_ORIGIN, PlanRunner, type ProposedStep } from "../src/kernel/plans.ts";
 import { silentLogger } from "../src/log.ts";
 import { MemoryControl } from "../src/memory/control.ts";
 import { forgetBusy, forgetTarget, planSessions } from "../src/memory/forget.ts";
@@ -554,8 +554,10 @@ describe("plans (plan 0.006 C4)", () => {
 				toolkit.tools.map((t) => t.name),
 				["plan_propose", "plan_task_done"],
 			);
+			// `replaces` names only an open plan of the same conversation (checked by the host).
 			assert.deepEqual(Object.keys((tool.parameters as { properties: object }).properties).sort(), [
 				"intent",
+				"replaces",
 				"steps",
 			]);
 			// A reminder without a time is refused, not guessed.
@@ -580,9 +582,9 @@ describe("plans (plan 0.006 C4)", () => {
 			);
 			// The cap on a contact's open plans.
 			for (let i = 0; i < 4; i++)
-				await tool.run({ intent: `p${i}`, steps: [{ kind: "other", text: "y" }] }, juliaCtx, undefined);
+				await tool.run({ intent: `p${i}`, steps: [{ kind: "other", text: `y${i}` }] }, juliaCtx, undefined);
 			assert.match(
-				await tool.run({ intent: "p5", steps: [{ kind: "other", text: "y" }] }, juliaCtx, undefined),
+				await tool.run({ intent: "p5", steps: [{ kind: "other", text: "y5" }] }, juliaCtx, undefined),
 				/already has 5 open plans/,
 			);
 
@@ -772,6 +774,202 @@ describe("plans (plan 0.006 C4)", () => {
 				undefined,
 			);
 			assert.match(mixed, /only proposed/);
+		} finally {
+			await h.cleanup();
+		}
+	});
+});
+
+describe("no copies of open plans (2026-12-22)", () => {
+	const OWNER_TG: Route = { channel: "telegram", chatId: 4242 };
+	const ownerTg = { proposer: OWNER_CONTACT_ID, principal: "owner" as const, scope: "owner", route: OWNER_TG };
+	const digest = [
+		{
+			kind: "investigate" as const,
+			question:
+				"Search arXiv and recent technical publications for breakthroughs in Mechanistic Interpretability, Sparse Autoencoders, Circuit Discovery, or novel Transformer architectures.",
+		},
+		{ kind: "other" as const, description: "Present a 'Technical Brief' of 1-3 significant findings/papers found." },
+	];
+	const propose = (
+		h: Harness,
+		who: typeof ownerTg | typeof juliaTg,
+		intent: string,
+		steps: ProposedStep[] = digest,
+		replaces?: string,
+	) =>
+		h.runner.proposePlan({
+			intent,
+			steps,
+			...who,
+			eventId: null,
+			via: "Telegram",
+			...(replaces ? { replaces } : {}),
+		});
+	const open = (h: Harness) =>
+		(h.db.prepare("SELECT count(*) AS n FROM plans WHERE state = 'proposed'").get() as { n: number }).n;
+
+	test("the live copies: reworded intents over the same steps are refused, naming the plan and how it is approved", async () => {
+		const h = harness();
+		try {
+			const first = propose(
+				h,
+				ownerTg,
+				"A research-focused AI digest looking for tectonic shifts and new architectural opportunities in LLMs.",
+			);
+			assert.ok(first.id);
+			const ref = first.id.slice(0, 8);
+			for (const intent of [
+				"Perform a biweekly research-focused AI digest looking for tectonic shifts and new architectural opportunities in LLMs.",
+				`Execute the biweekly research-focused AI digest plan (${ref}) by investigating recent breakthroughs.`,
+			]) {
+				const r = propose(h, ownerTg, intent);
+				assert.equal(r.id, null);
+				assert.match(
+					r.text,
+					new RegExp(
+						`^Not proposed: plan ${ref} \\(proposed .*\\) already covers this and waits for the owner's approval\\. Proposing it again neither runs nor approves it: the owner approves it in the local web chat with /plan approve ${ref} \\(never from Telegram\\)`,
+					),
+				);
+			}
+			// Steps reworded a little, no reminders: the words overlap enough.
+			const reworded = propose(h, ownerTg, "Research-focused AI digest on tectonic shifts in LLMs", [
+				{
+					kind: "investigate",
+					question:
+						"Search arXiv and technical publications for recent breakthroughs in Mechanistic Interpretability, Sparse Autoencoders, Circuit Discovery or novel Transformer architectures.",
+				},
+				{ kind: "other", description: "Present a Technical Brief of 1-3 significant findings or papers found." },
+			]);
+			assert.equal(reworded.id, null, reworded.text);
+			assert.equal(open(h), 1);
+			// Another topic in the same conversation, and the same plan in another person's, are plans of their own.
+			assert.ok(
+				propose(h, ownerTg, "Prepare detailed technical briefs on MemOnce and Atomic Engine.", [
+					{ kind: "investigate", question: "Search for technical details about MemOnce KV cache compression." },
+					{ kind: "investigate", question: "Search for how Atomic Engine streams MoE experts from SSD on macOS." },
+				]).id,
+			);
+			assert.ok(propose(h, juliaTg, "A research-focused AI digest for Julia.").id);
+			assert.equal(open(h), 3);
+			// A plan already running is named as under way.
+			const list = propose(h, ownerTg, "Ship the sandbox", [{ kind: "task", description: "Add the sandbox" }]);
+			assert.ok(list.id);
+			const again = propose(h, ownerTg, "Ship the sandbox", [{ kind: "task", description: "add the sandbox!" }]);
+			assert.match(again.text, /already covers this and is under way, 1 step\(s\) still open/);
+		} finally {
+			await h.cleanup();
+		}
+	});
+
+	test("reminders: the same text at another time is another plan; at the same time it is a copy", async () => {
+		const h = harness();
+		try {
+			const at = (when: string) => [{ kind: "remind" as const, text: "call mom", when }];
+			assert.ok(propose(h, juliaTg, "remind me to call mom", at("tomorrow 09:00")).id);
+			assert.equal(propose(h, juliaTg, "please remind me: call mom", at("tomorrow 09:00")).id, null);
+			assert.ok(propose(h, juliaTg, "remind me to call mom", at("tomorrow 18:00")).id);
+		} finally {
+			await h.cleanup();
+		}
+	});
+
+	test("replaces: a deliberate revision cancels the plan it names, only an open plan of the same conversation", async () => {
+		const h = harness();
+		try {
+			const old = propose(h, ownerTg, "A research-focused AI digest.")!;
+			const ref = old.id!.slice(0, 8);
+			const revised = propose(
+				h,
+				ownerTg,
+				"A biweekly research-focused AI digest.",
+				[...digest, { kind: "task", description: "Read the brief" }],
+				ref,
+			);
+			assert.ok(revised.id, revised.text);
+			assert.deepEqual(
+				[h.plan(old.id!).state, h.plan(old.id!).reason],
+				["abandoned", `replaced by ${revised.id!.slice(0, 8)}`],
+			);
+			// The revision may even repeat the plan it replaces; it is not a copy of itself.
+			const same = propose(
+				h,
+				ownerTg,
+				"A biweekly research-focused AI digest.",
+				[...digest, { kind: "task", description: "Read the brief" }],
+				revised.id!.slice(0, 8),
+			);
+			assert.ok(same.id, same.text);
+			// A closed plan, another conversation's plan, or no plan at all: refused.
+			assert.match(propose(h, ownerTg, "x", digest, ref).text, /names no open plan of this conversation/);
+			assert.match(
+				propose(h, juliaTg, "y", digest, same.id!.slice(0, 8)).text,
+				/names no open plan of this conversation/,
+			);
+			assert.match(propose(h, ownerTg, "z", digest, "digest").text, /names no open plan of this conversation/);
+			// A contact may revise what still waits, never a plan the owner approved.
+			const julia = propose(h, juliaTg, "look at my notes", [
+				{ kind: "investigate", question: "What is in notes.md?" },
+			]);
+			assert.match(h.runner.approve(julia.id!.slice(0, 8), "owner_web"), /approved/);
+			const r = propose(
+				h,
+				juliaTg,
+				"look at my notes again",
+				[{ kind: "investigate", question: "What changed in notes.md?" }],
+				julia.id!.slice(0, 8),
+			);
+			assert.match(r.text, /approved by the owner, so only the owner can cancel or replace it/);
+			assert.notEqual(h.plan(julia.id!).state, "abandoned");
+		} finally {
+			await h.cleanup();
+		}
+	});
+
+	test("the note says what a proposal waits for and that proposing again changes nothing", async () => {
+		const h = harness();
+		try {
+			const p = propose(h, ownerTg, "A research-focused AI digest.");
+			const note = openPlansNote(h.db, "owner")!;
+			assert.match(
+				note,
+				new RegExp(
+					`plan ${p.id!.slice(0, 8)} \\(proposed \\d{4}-\\d\\d-\\d\\d, waiting for the owner's approval: /plan approve ${p.id!.slice(0, 8)}, in the owner's web chat only\\)`,
+				),
+			);
+			assert.match(note, /Proposing one of these again neither runs nor approves it/);
+		} finally {
+			await h.cleanup();
+		}
+	});
+
+	test("an undated proposal: asked after 14 days, dropped 2 days later unless approved (owner decision 2026-12-22)", async () => {
+		const h = harness();
+		try {
+			const start = h.now();
+			const dropped = propose(h, ownerTg, "A research-focused AI digest.").id!;
+			const kept = propose(h, ownerTg, "Weekend experiment with a new inference engine.", [
+				{ kind: "investigate", question: "Read the engine's quick start and estimate memory fit." },
+			]).id!;
+			const asked = () => h.notices().filter((n) => /was never approved, in 14 days\./.test(n));
+			h.setNow(new Date(start.getTime() + 13.9 * 86_400_000));
+			await h.runner.tick();
+			assert.deepEqual(asked(), []);
+			h.setNow(new Date(start.getTime() + 14.1 * 86_400_000));
+			await h.runner.tick();
+			await h.runner.tick();
+			assert.equal(asked().length, 2);
+			assert.match(
+				asked()[0]!,
+				new RegExp(
+					`If it should still run: /plan approve ${dropped.slice(0, 8)}\\. Otherwise I will drop it in 2 days\\.$`,
+				),
+			);
+			assert.match(h.runner.approve(kept.slice(0, 8), "owner_web"), /approved/);
+			h.setNow(new Date(start.getTime() + 16.2 * 86_400_000));
+			await h.runner.tick();
+			assert.deepEqual([h.plan(dropped).state, h.plan(dropped).reason], ["abandoned", "not approved"]);
+			assert.notEqual(h.plan(kept).state, "abandoned");
 		} finally {
 			await h.cleanup();
 		}

@@ -47,6 +47,13 @@
  * the owner's web chat; and if the owner does not approve it within
  * `ownProposalTtlMs` it is dropped (abandoned, "not approved"), so a remark
  * the owner let pass does not wait for ever.
+ *
+ * **No copies** (2026-12-22: five of seven open proposals were copies, one of
+ * them the model's attempt to run an unapproved plan from Telegram by
+ * proposing it again): a proposal the host finds the same as an open plan of
+ * the same conversation (`samePlan`) is not recorded; the answer names the
+ * plan and how it gets approved. A deliberate revision names the plan it
+ * `replaces`, which is then cancelled.
  */
 
 import { HOST_NOTE_PREFIX } from "../integration/pi/context.ts";
@@ -97,6 +104,8 @@ export interface Proposal {
 	route: Route;
 	eventId: string | null;
 	via: string;
+	/** An open plan of the same conversation this one revises (its id or a prefix); cancelled once this is recorded. */
+	replaces?: string;
 }
 
 export interface PlanRunnerDeps {
@@ -119,6 +128,8 @@ export interface PlanRunnerDeps {
 	 */
 	staleAfterMs?: number;
 	staleGraceMs?: number;
+	/** The same for a proposal with no dated step, counted from when it was proposed (owner decision 2026-12-22). */
+	undatedStaleAfterMs?: number;
 	/** Routines approved at a time (IYYE2_ROUTINES_MAX). */
 	routinesMax?: number;
 	timezone?: string;
@@ -141,6 +152,7 @@ export class PlanRunner {
 			ownProposalTtlMs: 3 * 86_400_000,
 			staleAfterMs: 3 * 86_400_000,
 			staleGraceMs: 2 * 86_400_000,
+			undatedStaleAfterMs: 14 * 86_400_000,
 			routinesMax: 3,
 			timezone: Intl.DateTimeFormat().resolvedOptions().timeZone,
 			...deps,
@@ -191,6 +203,23 @@ export class PlanRunner {
 					`Not proposed: this chat already has ${open} open plans. They must finish or be cancelled by the owner first.`,
 				);
 		}
+		let replaced: PlanRow | null = null;
+		if (p.replaces !== undefined) {
+			const ref = p.replaces.trim().toLowerCase();
+			const found = /^[0-9a-f-]{6,36}$/.test(ref)
+				? plansIn(this.d.db, OPEN_PLAN_STATES).filter((x) => x.scope === p.scope && x.id.startsWith(ref))
+				: [];
+			if (found.length !== 1)
+				return no(
+					`Not proposed: replaces ${JSON.stringify(p.replaces.slice(0, 40))} names no open plan of this conversation (give the id from <open_plans>, at least 6 characters).`,
+				);
+			replaced = found[0]!;
+			// A contact may revise only what still waits; a plan the owner approved is cancelled only by the owner.
+			if (p.principal === "contact" && replaced.state !== "proposed")
+				return no(
+					`Not proposed: plan ${replaced.id.slice(0, 8)} was approved by the owner, so only the owner can cancel or replace it.`,
+				);
+		}
 		const now = this.d.now();
 		const steps: PlanStep[] = [];
 		for (const [i, s] of p.steps.entries()) {
@@ -222,6 +251,13 @@ export class PlanRunner {
 				steps.push({ kind: s.kind, description, status: "pending" });
 			}
 		}
+		// Iyye's own proposals keep their own rules (a routine per request cluster, an intention once).
+		if (p.principal !== "iyye") {
+			const copy = plansIn(this.d.db, OPEN_PLAN_STATES).find(
+				(x) => x.scope === p.scope && x.id !== replaced?.id && samePlan({ intent, steps }, x),
+			);
+			if (copy) return no(copyAnswer(copy));
+		}
 		// Only the owner's own proposal in the local web chat; never Iyye's, wherever the owner said it.
 		const ownWebChat = p.principal === "owner" && p.route.channel === "web";
 		const typed = steps.every((s) => s.kind !== "other");
@@ -247,6 +283,10 @@ export class PlanRunner {
 			created_at: now.toISOString(),
 		});
 		this.d.log.info("plans: proposed", { id, auto, steps: steps.length });
+		if (replaced) {
+			this.abandon(replaced, `replaced by ${id.slice(0, 8)}`);
+			this.d.log.info("plans: replaced", { id: replaced.id, by: id });
+		}
 		const list = steps.map((s, i) => `  ${i + 1}. ${stepText(s)}`).join("\n");
 		if (auto) {
 			queueMicrotask(() => void this.tick());
@@ -574,14 +614,24 @@ export class PlanRunner {
 			const due = stepsOf(p)
 				.flatMap((s) => ("due_at" in s && typeof s.due_at === "string" && s.status !== "done" ? [s.due_at] : []))
 				.sort()[0];
-			if (!due || now - Date.parse(due) < this.d.staleAfterMs) continue;
+			// With no dated step, the proposal itself ages (owner decision 2026-12-22): copies and forgotten
+			// proposals used to wait for good.
+			if (
+				due
+					? now - Date.parse(due) < this.d.staleAfterMs
+					: now - Date.parse(p.created_at) < this.d.undatedStaleAfterMs
+			)
+				continue;
 			const key = `plan.stale_asked:${p.id}`;
 			const asked = getKv(this.d.db, key);
 			if (!asked) {
 				setKv(this.d.db, key, this.iso(), this.iso());
+				const why = due
+					? `and its first step was due ${describeAt(new Date(due))}`
+					: `in ${Math.round(this.d.undatedStaleAfterMs / 86_400_000)} days`;
 				this.notify(
 					`plan-stale:${p.id}`,
-					`The plan ${quote(p.intent, 120)} that ${proposedBy(this.d.db, p)} proposed ${describeAt(new Date(p.created_at))} was never approved, and its first step was due ${describeAt(new Date(due))}. If it should still run: /plan approve ${p.id.slice(0, 8)}. Otherwise I will drop it in ${Math.round(this.d.staleGraceMs / 86_400_000)} days.`,
+					`The plan ${quote(p.intent, 120)} that ${proposedBy(this.d.db, p)} proposed ${describeAt(new Date(p.created_at))} was never approved, ${why}. If it should still run: /plan approve ${p.id.slice(0, 8)}. Otherwise I will drop it in ${Math.round(this.d.staleGraceMs / 86_400_000)} days.`,
 				);
 			} else if (now - Date.parse(asked) >= this.d.staleGraceMs) {
 				if (
@@ -589,7 +639,7 @@ export class PlanRunner {
 						this.d.db,
 						p.id,
 						this.iso(),
-						{ state: "abandoned", reason: "not approved, and its date passed" },
+						{ state: "abandoned", reason: due ? "not approved, and its date passed" : "not approved" },
 						["proposed"],
 					)
 				)
@@ -744,11 +794,11 @@ export function openPlansNote(db: Db, scope: string): string | null {
 		.slice(0, 5)
 		.map((p) =>
 			[
-				`plan ${p.id.slice(0, 8)} (${p.state}, since ${p.created_at.slice(0, 10)}): ${quote(p.intent, 200)}`,
+				`plan ${p.id.slice(0, 8)} (${p.state === "proposed" ? `proposed ${p.created_at.slice(0, 10)}, waiting for the owner's approval: /plan approve ${p.id.slice(0, 8)}, in the owner's web chat only` : `${p.state}, since ${p.created_at.slice(0, 10)}`}): ${quote(p.intent, 200)}`,
 				...stepsOf(p).map((s, i) => `  ${i + 1}. [${s.status}] ${stepText(s)}`),
 			].join("\n"),
 		);
-	return `<open_plans>\nThe plans of this conversation that are not finished (records, not memory):\n${lines.join("\n")}\n</open_plans>`;
+	return `<open_plans>\nThe plans of this conversation that are not finished (records, not memory):\n${lines.join("\n")}\nProposing one of these again neither runs nor approves it: say how it gets approved, or, to change it, propose the new version with replaces set to its id.\n</open_plans>`;
 }
 
 function investigatePrompt(p: PlanRow, question: string): string {
@@ -756,6 +806,53 @@ function investigatePrompt(p: PlanRow, question: string): string {
 		`A step of a plan (${p.intent.slice(0, 200)}): ${question}`,
 		"Use the tools; do not guess. Answer in at most four sentences, citing the file names, commit hashes or figures the tools returned. An answer that cites nothing the tools returned is not accepted.",
 	].join("\n");
+}
+
+/**
+ * Whether a proposal is an open plan again (2026-12-22): the same steps (normalized words, reminders also at the
+ * same time), or, for plans without reminders, words of intent and steps that overlap by `SAME_PLAN_OVERLAP`
+ * (Jaccard). A reminder at another time is another plan, however alike its words.
+ */
+export function samePlan(a: { intent: string; steps: PlanStep[] }, b: PlanRow): boolean {
+	const bSteps = stepsOf(b);
+	const key = (steps: PlanStep[]) =>
+		steps
+			.map((s) => `${s.kind}:${words(stepWords(s), 1).join(" ")}${s.kind === "remind" ? `@${s.due_at}` : ""}`)
+			.sort()
+			.join("|");
+	if (key(a.steps) === key(bSteps)) return true;
+	if ([...a.steps, ...bSteps].some((s) => s.kind === "remind")) return false;
+	const set = (intent: string, steps: PlanStep[]) => new Set(words([intent, ...steps.map(stepWords)].join(" ")));
+	const x = set(a.intent, a.steps);
+	const y = set(b.intent, bSteps);
+	if (x.size === 0 || y.size === 0) return false;
+	let both = 0;
+	for (const w of x) if (y.has(w)) both++;
+	return both / (x.size + y.size - both) >= SAME_PLAN_OVERLAP;
+}
+
+const SAME_PLAN_OVERLAP = 0.6;
+
+function stepWords(s: PlanStep): string {
+	if (s.kind === "investigate") return s.question;
+	if (s.kind === "remind") return s.text;
+	if (s.kind === "routine") return s.task;
+	return s.description;
+}
+
+/** Lower-case words of `min` letters or more (three by default: the overlap ignores "a", "of"), any script. */
+function words(text: string, min = 3): string[] {
+	return (text.toLowerCase().match(/[\p{L}\p{N}]+/gu) ?? []).filter((w) => w.length >= min);
+}
+
+/** The tool's answer when the proposal is an open plan again: which one, and what moves it. */
+function copyAnswer(p: PlanRow): string {
+	const ref = p.id.slice(0, 8);
+	const since = p.created_at.slice(0, 10);
+	if (p.state === "proposed")
+		return `Not proposed: plan ${ref} (proposed ${since}) already covers this and waits for the owner's approval. Proposing it again neither runs nor approves it: the owner approves it in the local web chat with /plan approve ${ref} (never from Telegram); tell the person exactly that. To change it, propose the new version with replaces: "${ref}".`;
+	const open = stepsOf(p).filter((s) => s.status !== "done").length;
+	return `Not proposed: plan ${ref} (${p.state} since ${since}) already covers this and is under way, ${open} step(s) still open; tell the person that. To change it, propose the new version with replaces: "${ref}".`;
 }
 
 function stepText(s: PlanStep): string {

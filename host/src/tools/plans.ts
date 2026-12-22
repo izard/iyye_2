@@ -25,7 +25,7 @@ export function plansToolkit(runner: Pick<PlanRunner, "propose" | "markTaskDone"
 		name: "plan_propose",
 		label: "Propose a plan",
 		description:
-			'Propose a plan of several steps kept over time. Step kinds: "investigate" (a question Iyye answers by looking with its read-only tools: this machine, its repositories), "remind" (send the person a reminder in this chat at a time; give "when"), "task" (something the person does themselves; Iyye keeps it on the list until they say it is done), "other" (anything else: no tool can do it, so the plan will stop there). Use it when the person asks for something that takes several steps, and when the person agrees to a list of things to do (yours or theirs, for example improvements they will make), so the list lasts beyond today; a single reminder is reminder_create. The result says whether the plan runs now or waits for the owner\'s approval; tell the person exactly that.',
+			'Propose a plan of several steps kept over time. Step kinds: "investigate" (a question Iyye answers by looking with its read-only tools: this machine, its repositories), "remind" (send the person a reminder in this chat at a time; give "when"), "task" (something the person does themselves; Iyye keeps it on the list until they say it is done), "other" (anything else: no tool can do it, so the plan will stop there). Use it when the person asks for something that takes several steps, and when the person agrees to a list of things to do (yours or theirs, for example improvements they will make), so the list lasts beyond today; a single reminder is reminder_create. If a plan in <open_plans> already covers it, do not propose it again (that neither runs nor approves it): say what it waits for; to change such a plan, propose the new version with "replaces" set to its id. The result says whether the plan runs now or waits for the owner\'s approval; tell the person exactly that.',
 		summary: "propose a plan of several steps (look into something, remind at a time)",
 		parameters: Type.Object({
 			intent: Type.String({ minLength: 1, maxLength: 300, description: "What the plan is for, in a sentence" }),
@@ -52,8 +52,14 @@ export function plansToolkit(runner: Pick<PlanRunner, "propose" | "markTaskDone"
 				}),
 				{ minItems: 1, maxItems: 5 },
 			),
+			replaces: Type.Optional(
+				Type.String({
+					maxLength: 40,
+					description: "Only to change an open plan of this conversation: its id; that plan is then cancelled",
+				}),
+			),
 		}),
-		run: async (p: { intent: string; steps: StepParam[] }, ctx: ToolContext) => {
+		run: async (p: { intent: string; steps: StepParam[]; replaces?: string }, ctx: ToolContext) => {
 			if (!ctx.turn || ctx.principal === "iyye")
 				return "Plans can only be proposed in a conversation with a person.";
 			const steps: ProposedStep[] = [];
@@ -75,6 +81,7 @@ export function plansToolkit(runner: Pick<PlanRunner, "propose" | "markTaskDone"
 				route: ctx.turn.route,
 				eventId: ctx.turn.eventId,
 				via: viaOf(ctx.turn.route),
+				...(p.replaces?.trim() ? { replaces: p.replaces } : {}),
 			});
 		},
 	};
