@@ -274,7 +274,8 @@
 		{
 			"name": "muse-glimmer-1.5-30b",
 			"file": "Muse-Glimmer-1.5-30B-Q8_0.gguf",
-			"ram_required_gb": 34,
+			"mmproj": "mmproj-Muse-Glimmer-1.5-30B-Q8_0.gguf",
+			"ram_required_gb": 36,
 			"startup_s": 20,
 			"roles": [
 				"chat",
@@ -287,7 +288,7 @@
 				"high": "high",
 				"xhigh": "xhigh"
 			},
-			"description": "Muse-Glimmer 1.5 30B (28B dense, muse-glimmer architecture) at Q8_0, with its DFlash2 draft (2.8B, block 16). Measured on the Spark 2026-12-25 (llama.cpp a274a3948): decode 7.9 t/s without the draft; with it at n-max 7, 15-25 t/s (code ~25, English prose ~21, Russian ~16 at temperature 0; ~2-3 t/s less at 1.0), greedy output identical; ~32 GB on the GPU at 64k context. Reasoning depths low/medium/high/xhigh per selection with /think (the template's reasoning strength 8/32/256/512); default low. The template has no off and ignores enable_thinking: a request without a depth would reason at xhigh, so the server's default is low (chat-template-kwargs), which off and every request that names no depth get. Measured 2026-12-25 on three short questions: low 130-230 tokens, medium 300-580, high and xhigh 550-1100, all answers right. Sampling as in the GGUF (temperature 1.0, top-k 64, top-p 0.95); repeat penalty off.",
+			"description": "Muse-Glimmer 1.5 30B (28B dense, muse-glimmer architecture) at Q8_0, with vision (mmproj Q8_0) and its DFlash2 draft (2.8B, block 16). The mmproj needs llama.cpp build 13710 (5090ef288) or later: an older build refuses to load the model at all. Measured on the Spark 2026-12-25 (llama.cpp a274a3948): decode 7.9 t/s without the draft; with it at n-max 7, 15-25 t/s (code ~25, English prose ~21, Russian ~16 at temperature 0; ~2-3 t/s less at 1.0), greedy output identical; ~32 GB on the GPU at 64k context, ~34 GB with the mmproj. Reasoning depths low/medium/high/xhigh per selection with /think (the template's reasoning strength 8/32/256/512); default low. The template has no off and ignores enable_thinking: a request without a depth would reason at xhigh, so the server's default is low (chat-template-kwargs), which off and every request that names no depth get. Measured 2026-12-25 on three short questions: low 130-230 tokens, medium 300-580, high and xhigh 550-1100, all answers right. Sampling as in the GGUF (temperature 1.0, top-k 64, top-p 0.95); repeat penalty off.",
 			"server_args": {
 				"chat-template-kwargs": "{\"reasoning_effort\":\"low\"}",
 				"repeat-penalty": 1.0,
