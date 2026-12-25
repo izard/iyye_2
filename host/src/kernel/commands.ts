@@ -35,7 +35,7 @@ export interface CommandContext {
 	/** The /memory report (plan 0.002). */
 	memoryReport?: (() => string) | null;
 	/**
-	 * /decisions [<role> | queue [n] | label <id> [question] yes|no|skip | dataset | learning]: the decision service and its
+	 * /decisions [<role> | queue [role] [n] | label <id> [question] yes|no|skip | dataset | learning]: the decision service and its
 	 * shadow roles (plans 0.003, 0.004 T4). `args` are the words after the command.
 	 */
 	decisionsReport?: ((args?: string[], issuer?: string) => string) | null;
@@ -129,7 +129,7 @@ const HELP = [
 	"/untrust <contact> — remove a contact's trust",
 	"/tools — toolkits, who may use them, and the latest tool calls",
 	"/decisions — the local decision model's shadow answers and how they compared with what happened",
-	"/decisions <role> — a role's recent answers; /decisions queue [n] — today's decisions for you to label; /decisions label <id> [question] yes|no|skip — your answer to one of them",
+	"/decisions <role> — a role's recent answers; /decisions queue [role] [n] — today's decisions for you to label; /decisions label <id> [question] yes|no|skip — your answer to one of them",
 	"/decisions dataset — what a training dataset cut now would hold: your labels per role and class, the splits, the sealed test set, what is left out (counts only; nothing is frozen)",
 	"/decisions learning — the offline training sessions (they run only while Iyye is stopped) and the candidates they registered",
 	"/focus — what Iyye is doing now and why, and its background work",

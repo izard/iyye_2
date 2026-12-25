@@ -299,6 +299,7 @@ export class PiConversations {
 	private async runInScope(req: TurnRequest): Promise<TurnResult> {
 		let session: AgentSession;
 		let live: LiveSession;
+		let level: ThinkingDepth;
 		try {
 			live = await this.open(
 				req.session ?? req.scope,
@@ -318,7 +319,7 @@ export class PiConversations {
 			// level Pi turns into `enable_thinking` and, for a model with reasoning depths, `reasoning_effort`. A
 			// change of depth changes the system prompt such a template renders, so that turn reprocesses the whole
 			// conversation.
-			const level = this.d.thinkingLevel(req.model, req.depth);
+			level = this.d.thinkingLevel(req.model, req.depth);
 			if (session.thinkingLevel !== level) session.setThinkingLevel(level);
 		} catch (err) {
 			return { ok: false, reason: "error", message: (err as Error).message };
@@ -392,6 +393,8 @@ export class PiConversations {
 					text: req.text,
 					toolkits: (live.tools?.toolkits ?? []).filter((k) => live.active.includes(k.name)),
 					noted: kitNotes.map((n) => n.toolkit),
+					model: req.model,
+					depth: level,
 					startedAt,
 					endedAt: this.d.now().toISOString(),
 					ok: result.ok,

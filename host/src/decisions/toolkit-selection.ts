@@ -86,6 +86,9 @@ export interface TurnInfo {
 	toolkits: ToolkitSummary[];
 	/** The toolkits that told the turn something about themselves (`Toolkit.note`), e.g. that one was unavailable. */
 	noted?: string[];
+	/** The model that answered and the reasoning depth it was asked at (before any recovery step). */
+	model?: string;
+	depth?: string;
 	startedAt: string;
 	endedAt: string;
 	ok: boolean;

@@ -36,9 +36,10 @@ import { DecisionClient } from "./decisions/client.ts";
 import { datasetPolicy, describeDataset, planDataset } from "./decisions/dataset.ts";
 import { FactRelation } from "./decisions/fact-relation.ts";
 import { InitiativeShadow } from "./decisions/initiative.ts";
-import { labelDecision, queueReport } from "./decisions/labels.ts";
+import { forgottenNames, labelDecision, QUEUE_ROLES, queueReport } from "./decisions/labels.ts";
 import { MemorySalience } from "./decisions/memory-salience.ts";
 import { ObservationImportance } from "./decisions/observation-importance.ts";
+import { ReplyDepthShadow } from "./decisions/reply-depth.ts";
 import { ReplyReviewShadow } from "./decisions/reply-review.ts";
 import { decisionsReport, roleReport } from "./decisions/report.ts";
 import { DecisionService } from "./decisions/service.ts";
@@ -533,6 +534,8 @@ async function main(): Promise<number> {
 			else selectionShadow.observe(turn);
 			// Shadow (2026-11-14): would Kev have asked the thinking model? Asked later, when the device is free.
 			thinkingNeed.observe(turn);
+			// Shadow (2026-12-25): did the message deserve more thought than the fixed depth? Asked later too.
+			replyDepth.observe(turn);
 		},
 	});
 
@@ -931,6 +934,7 @@ async function main(): Promise<number> {
 			selectionShadow.forgetScopes(scopes);
 			selector.forgetScopes(scopes);
 			thinkingNeed.forgetScopes(scopes);
+			replyDepth.forgetScopes(scopes);
 		},
 		purgeTraces: (bank) => memory.purgeTraces(bank),
 		mediaDir: join(config.stateDir, "media"),
@@ -1395,9 +1399,12 @@ async function main(): Promise<number> {
 		decisionsReport: (args: string[] = [], issuer = "owner") => {
 			if (args[0] === "label") return labelDecision(db, args.slice(1), issuer, new Date().toISOString());
 			if (args[0] === "queue") {
-				const n = args[1] === undefined ? 5 : Number(args[1]);
-				if (!Number.isInteger(n) || n < 1) return "usage: /decisions queue [n]";
-				return queueReport(db, n, config.decisions.labelsDaily, new Date());
+				const role = QUEUE_ROLES.find((r) => r === args[1]);
+				const count = role ? args[2] : args[1];
+				const n = count === undefined ? 5 : Number(count);
+				if (!Number.isInteger(n) || n < 1)
+					return `usage: /decisions queue [role] [n]; roles: ${QUEUE_ROLES.join(", ")}`;
+				return queueReport(db, n, config.decisions.labelsDaily, new Date(), role);
 			}
 			// Plan 0.017 N3: the offline training sessions and what the registry holds (records only).
 			if (args[0] === "learning")
@@ -1414,6 +1421,7 @@ async function main(): Promise<number> {
 				selectionShadow.pending,
 				replyReview.pending,
 				thinkingNeed.pending,
+				replyDepth.pending,
 			);
 		},
 		rhythmReport: {
@@ -1519,6 +1527,16 @@ async function main(): Promise<number> {
 		ready: () => decisions.checkpoint !== null,
 		log,
 	});
+	// Shadow (owner decision 2026-12-25): whether a message deserved more thought than the fixed reasoning depth.
+	const replyDepth = new ReplyDepthShadow({
+		db,
+		client: decisionClient,
+		device,
+		chatPending: () => scheduler.hasRunnableJobs(),
+		ready: () => decisions.checkpoint !== null,
+		forgotten: () => forgottenNames(db),
+		log,
+	});
 	// Plan 0.003 K3, both shadow: memory salience inside the night loop; reply review after delivery, when idle.
 	const memorySalience = new MemorySalience({ db, client: decisionClient, device, log });
 	// Plan 0.011 F3, shadow: how a new fact relates to a stored belief of another key.
@@ -1593,6 +1611,7 @@ async function main(): Promise<number> {
 				await memory.stop();
 				await selectionShadow.stop();
 				await thinkingNeed.stop();
+				await replyDepth.stop();
 				await replyReview.stop();
 				await voiceShadow?.stop();
 				clearInterval(moodTimer);
@@ -1666,6 +1685,7 @@ async function main(): Promise<number> {
 	decisions.start(); // in the background too
 	selectionShadow.start();
 	thinkingNeed.start();
+	replyDepth.start();
 	replyReview.start();
 	voiceShadow?.start();
 	background.start();

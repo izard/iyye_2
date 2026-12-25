@@ -14,6 +14,7 @@ import { INITIATIVE } from "./initiative.ts";
 import { labelCountLines } from "./labels.ts";
 import { MEMORY_SALIENCE, SALIENCE_QUESTION } from "./memory-salience.ts";
 import { OBSERVATION_IMPORTANCE } from "./observation-importance.ts";
+import { CAREFUL_QUESTION, DEPTH_BAR, DEPTH_QUESTIONS, REPLY_DEPTH, type ReplyDepthOutcome } from "./reply-depth.ts";
 import { CLAIM_QUESTION, commitmentsOfReply, PROMISE_QUESTION, REPLY_REVIEW } from "./reply-review.ts";
 import { NEED_QUESTION, NEED_QUESTIONS, THINKING_NEED, type ThinkingNeedOutcome } from "./thinking-need.ts";
 import { INCLUDE_AT, TOOLKIT_SELECTION, TOOLKIT_SELECTION_ACTING } from "./toolkit-selection.ts";
@@ -26,6 +27,7 @@ export const ROLES: readonly Role[] = [
 	OBSERVATION_IMPORTANCE,
 	INITIATIVE,
 	THINKING_NEED,
+	REPLY_DEPTH,
 ];
 
 interface Row {
@@ -60,6 +62,7 @@ export function decisionsReport(
 	pendingSelection = 0,
 	pendingReplies = 0,
 	pendingThinking = 0,
+	pendingDepth = 0,
 ): string {
 	const rows = db.prepare("SELECT * FROM decisions ORDER BY created_at, rowid").all() as Row[];
 	const lines = [`decision service: ${service.state}: ${service.detail}`];
@@ -94,11 +97,12 @@ export function decisionsReport(
 		if (role === MEMORY_SALIENCE.name) lines.push(...salienceLines(ok));
 		if (role === REPLY_REVIEW.name) lines.push(...reviewLines(db, ok, pendingReplies));
 		if (role === THINKING_NEED.name) lines.push(...thinkingNeedLines(db, ok, pendingThinking));
+		if (role === REPLY_DEPTH.name) lines.push(...replyDepthLines(db, ok, pendingDepth));
 	}
 	lines.push("", ...labelCountLines(db));
 	lines.push(
 		"",
-		"more: /decisions <role> (recent answers) · /decisions queue [n] (today's questions for you) · /decisions label <id> [question] yes|no|skip · /decisions dataset (what a training set would hold) · /decisions learning (training sessions)",
+		"more: /decisions <role> (recent answers) · /decisions queue [role] [n] (today's questions for you) · /decisions label <id> [question] yes|no|skip · /decisions dataset (what a training set would hold) · /decisions learning (training sessions)",
 	);
 	return lines.join("\n");
 }
@@ -304,6 +308,70 @@ function thinkingNeedLines(db: Db, rows: Row[], pending: number): string[] {
 	}
 	if (pending) out.push(`  ${pending} turn(s) waiting to be asked`);
 	return out;
+}
+
+/**
+ * The reply depth (shadow) against the owner's labels, the only judge it has,
+ * and beside them what "always a quick reply" would score. The last line says
+ * whether the labels meet the bar fixed in `DEPTH_BAR`.
+ */
+function replyDepthLines(db: Db, rows: Row[], pending: number): string[] {
+	const labels = new Map(
+		(
+			db
+				.prepare(
+					`SELECT l.decision_id, l.value FROM decision_labels l JOIN decisions d ON d.id = l.decision_id
+					 WHERE d.role = ? AND l.question = ? AND l.value IS NOT NULL`,
+				)
+				.all(REPLY_DEPTH.name, CAREFUL_QUESTION.id) as { decision_id: string; value: number }[]
+		).map((l) => [l.decision_id, l.value === 1]),
+	);
+	const verdicts = (r: Row) => JSON.parse(r.verdicts_json ?? "{}") as Record<string, string>;
+	const outcomes = rows.map((r) => JSON.parse(r.outcome_json ?? "{}") as Partial<ReplyDepthOutcome>);
+	const depths = new Map<string, number>();
+	for (const o of outcomes) if (o.depth) depths.set(o.depth, (depths.get(o.depth) ?? 0) + 1);
+	const labelled = rows.filter((r) => labels.has(r.id));
+	const careful = labelled.filter((r) => labels.get(r.id)).length;
+	const quick = labelled.length - careful;
+	const out = [
+		`  ${rows.length} messages (${outcomes.filter((o) => o.earlier).length} earlier ones)${depths.size ? `; answered at ${[...depths].map(([d, n]) => `${d} ${n}`).join(" · ")}` : ""}`,
+		labelled.length
+			? `  your labels: ${careful} deserved careful thought · ${quick} a quick reply (always replying quickly would be right on ${quick} of ${labelled.length})`
+			: `  no labels from you yet (/decisions queue ${REPLY_DEPTH.name}): only they can judge this role`,
+	];
+	let best = 0;
+	for (const q of DEPTH_QUESTIONS) {
+		const count = (v: string) => rows.filter((r) => verdicts(r)[q.id] === v).length;
+		out.push(`  ${q.id}: ${count("yes")} yes · ${count("abstain")} unsure · ${count("no")} no`);
+		if (labelled.length === 0) continue;
+		const xs = labelled.map((r) => ({ p: noul(r, q.id)!, yes: labels.get(r.id)!, v: verdicts(r)[q.id] }));
+		const decided = xs.filter((x) => x.v !== "abstain");
+		const a = auc(xs);
+		best = Math.max(best, a ?? 0);
+		const t = bestThreshold(xs);
+		out.push(
+			`    against your labels: right on ${decided.filter((x) => (x.v === "yes") === x.yes).length} of ${decided.length} it decided (${xs.length - decided.length} unsure) · too quick ${decided.filter((x) => x.yes && x.v === "no").length} · needlessly careful ${decided.filter((x) => !x.yes && x.v === "yes").length}`,
+			`    ranks them ${a === null ? "- (needs both kinds)" : a.toFixed(2)} (AUC; 0.5 is chance) · best threshold p ≥ ${t.t.toFixed(2)} → ${t.correct}/${xs.length} right`,
+		);
+	}
+	const enough = labelled.length >= DEPTH_BAR.labels && Math.min(careful, quick) >= DEPTH_BAR.perClass;
+	out.push(
+		enough
+			? `  ready to act? the bar is AUC ${DEPTH_BAR.auc}: ${best >= DEPTH_BAR.auc ? "met; turning it on is your decision" : "not met"}`
+			: `  ready to act? cannot be judged yet: it takes ${DEPTH_BAR.labels} labels with ${DEPTH_BAR.perClass} of each kind`,
+	);
+	if (pending) out.push(`  ${pending} turn(s) waiting to be asked`);
+	return out;
+}
+
+/** The chance that a "yes" example got a higher p than a "no" one (ties count half); null without both kinds. */
+export function auc(xs: { p: number; yes: boolean }[]): number | null {
+	const yes = xs.filter((x) => x.yes);
+	const no = xs.filter((x) => !x.yes);
+	if (!yes.length || !no.length) return null;
+	let wins = 0;
+	for (const y of yes) for (const n of no) wins += y.p > n.p ? 1 : y.p === n.p ? 0.5 : 0;
+	return wins / (yes.length * no.length);
 }
 
 /** The cut-off on p that agrees with the labels most often (ties: the lowest). */

@@ -97,6 +97,7 @@ describe("a toolkit's note reaches the turn, and only the turn", () => {
 		const first = await say("owner", owner, "hello");
 		assert.ok(!told(first), "nothing to say while it can be asked");
 		assert.deepEqual(turns.at(-1)!.noted, []);
+		assert.deepEqual([turns.at(-1)!.model, turns.at(-1)!.depth], ["small", "off"]);
 
 		why = "unreachable";
 		const away = await say("owner", owner, "ask the thinking model about primes");

@@ -38,6 +38,7 @@ import { joinOutcome } from "./client.ts";
 import { INITIATIVE } from "./initiative.ts";
 import { MEMORY_SALIENCE } from "./memory-salience.ts";
 import { OBSERVATION_IMPORTANCE } from "./observation-importance.ts";
+import { CAREFUL_QUESTION, REPLY_DEPTH } from "./reply-depth.ts";
 import { REPLY_REVIEW } from "./reply-review.ts";
 import { NEED_QUESTION, THINKING_NEED } from "./thinking-need.ts";
 import { TOOLKIT_SELECTION } from "./toolkit-selection.ts";
@@ -76,8 +77,14 @@ const NEEDS_THINKING: OwnerQuestion = {
 	no: "the message did not need the thinking model",
 };
 
+const NEEDS_CARE: OwnerQuestion = {
+	field: CAREFUL_QUESTION.id,
+	yes: "the message deserved careful thought",
+	no: "a quick reply was enough",
+};
+
 /** Roles whose outcome is the record of what happened: an owner label is kept beside it, never in its place. */
-const RECORD_OUTCOME: readonly string[] = [TOOLKIT_SELECTION.name, THINKING_NEED.name];
+const RECORD_OUTCOME: readonly string[] = [TOOLKIT_SELECTION.name, THINKING_NEED.name, REPLY_DEPTH.name];
 
 const CLAIMS: OwnerQuestion = {
 	field: "claims_arranged",
@@ -95,7 +102,7 @@ const REVIEW_ALIASES: Record<string, string> = { claims: CLAIMS.field, promises:
 
 /**
  * The roles the queue offers (decision 8: the first adapter's roles), and since 2026-11-14 the thinking need,
- * whose only real labels are the owner's.
+ * whose only real labels are the owner's; since 2026-12-25 the reply depth, which has no other label at all.
  */
 export const QUEUE_ROLES: readonly string[] = [
 	MEMORY_SALIENCE.name,
@@ -103,6 +110,7 @@ export const QUEUE_ROLES: readonly string[] = [
 	REPLY_REVIEW.name,
 	TOOLKIT_SELECTION.name,
 	THINKING_NEED.name,
+	REPLY_DEPTH.name,
 ];
 
 /** Decision 1: only these scopes' decisions train, so only theirs are queued. */
@@ -141,6 +149,7 @@ export function ownerQuestions(row: { role: string; schema_version: number; ques
 			no: `the message did not need the ${kit} toolkit`,
 		}));
 	}
+	if (row.role === REPLY_DEPTH.name) return asked.has(NEEDS_CARE.field) ? [NEEDS_CARE] : [];
 	if (row.role === THINKING_NEED.name) return asked.has(NEEDS_THINKING.field) ? [NEEDS_THINKING] : [];
 	const q = SINGLE[row.role];
 	// Labelled even when the call failed: the label is about the state, not about Kev's answer.
@@ -354,11 +363,12 @@ export interface QueueItem {
 
 /**
  * Today's open questions, topping today's offers up to `daily`. Returns at most
- * `n` unanswered ones and the day's counts.
+ * `n` unanswered ones and the day's counts. With `role`, only that role's
+ * questions are offered and returned, within the same daily allowance.
  */
 export function labelQueue(
 	db: Db,
-	opts: { n: number; daily: number; now: Date },
+	opts: { n: number; daily: number; now: Date; role?: string | undefined },
 ): { items: QueueItem[]; offeredToday: number; answeredToday: number; daily: number } {
 	const day = localDay(opts.now);
 	const open = () =>
@@ -367,15 +377,23 @@ export function labelQueue(
 				`SELECT o.decision_id, o.question, o.via FROM decision_label_offers o
 				 WHERE o.offered_day = ? AND NOT EXISTS
 					(SELECT 1 FROM decision_labels l WHERE l.decision_id = o.decision_id AND l.question = o.question)
+				 AND (? IS NULL OR (SELECT role FROM decisions d WHERE d.id = o.decision_id) = ?)
 				 ORDER BY o.offered_at, o.rowid`,
 			)
-			.all(day) as { decision_id: string; question: string; via: QueueItem["via"] }[];
+			.all(day, opts.role ?? null, opts.role ?? null) as {
+			decision_id: string;
+			question: string;
+			via: QueueItem["via"];
+		}[];
 	const offeredToday = () =>
 		(db.prepare("SELECT count(*) AS n FROM decision_label_offers WHERE offered_day = ?").get(day) as { n: number }).n;
 	const want = Math.min(opts.n, opts.daily);
 	const missing = Math.min(want - open().length, opts.daily - offeredToday());
 	if (missing > 0) {
-		const picked = pick(candidates(db, day), missing);
+		const picked = pick(
+			candidates(db, day).filter((c) => !opts.role || c.row.role === opts.role),
+			missing,
+		);
 		const insert = db.prepare(
 			"INSERT INTO decision_label_offers (decision_id, question, offered_day, offered_at, via) VALUES (?, ?, ?, ?, ?)",
 		);
@@ -426,15 +444,15 @@ function stateText(state: unknown, max = 600): string {
 	return `    ${clip(JSON.stringify(state))}`;
 }
 
-/** `/decisions queue [n]`. */
-export function queueReport(db: Db, n: number, daily: number, now: Date): string {
+/** `/decisions queue [role] [n]`. */
+export function queueReport(db: Db, n: number, daily: number, now: Date, role?: string): string {
 	if (daily <= 0) return "the labelling queue is off (IYYE2_LABELS_DAILY=0)";
-	const q = labelQueue(db, { n, daily, now });
+	const q = labelQueue(db, { n, daily, now, role });
 	const head = `labelling queue, ${localDay(now)}: ${q.answeredToday} of ${q.offeredToday} offered today answered (at most ${q.daily} a day)`;
 	if (q.items.length === 0)
 		return q.offeredToday >= q.daily
 			? `${head}. That is all for today.`
-			: `${head}. Nothing left to ask: every owner and iyye decision is labelled or offered.`;
+			: `${head}. Nothing left to ask: every owner and iyye decision${role ? ` of ${role}` : ""} is labelled or offered.`;
 	const lines = [head, "Answer from the state alone, as you would have wanted it (Kev's answer is not shown):", ""];
 	for (const it of q.items) {
 		const kit = it.role === TOOLKIT_SELECTION.name ? `${it.question} ` : "";
