@@ -10,7 +10,8 @@ export const STOP_TIMEOUT_S = 30;
  * Render the registry as a llama.cpp router preset INI (`--models-preset`).
  * Section names are the registry model names, which become the router's model
  * ids. Models whose GGUF is missing are left out so the router never offers
- * them. Registry `defaults` go in `[*]`; per-model `server_args` override them.
+ * them. Registry `defaults` go in `[*]`; per-model `server_args` override them. A model's `draft`
+ * (file and its arguments) is added only while the draft file exists.
  */
 export function renderPreset(registry: Registry, opts: { loadMode?: string | null } = {}): string {
 	const lines = [
@@ -30,6 +31,7 @@ export function renderPreset(registry: Registry, opts: { loadMode?: string | nul
 			`model = ${m.path}`,
 			...(m.mmproj?.available ? [`mmproj = ${m.mmproj.path}`] : []),
 			...argLines(m.serverArgs),
+			...(m.draft?.available ? [`model-draft = ${m.draft.path}`, ...argLines(m.draft.serverArgs)] : []),
 			`stop-timeout = ${STOP_TIMEOUT_S}`,
 			"",
 		);
@@ -48,7 +50,8 @@ function argLines(args: ServerArgs): string[] {
  */
 export function serverCliArgs(registry: Registry, m: ModelSpec): string[] {
 	const out: string[] = [];
-	for (const [k, v] of Object.entries({ ...registry.defaults, ...m.serverArgs })) {
+	const draft = m.draft?.available ? { "model-draft": m.draft.path, ...m.draft.serverArgs } : {};
+	for (const [k, v] of Object.entries({ ...registry.defaults, ...m.serverArgs, ...draft })) {
 		if (v === false) continue;
 		out.push(k.length <= 2 ? `-${k}` : `--${k}`);
 		if (v !== true) out.push(String(v));

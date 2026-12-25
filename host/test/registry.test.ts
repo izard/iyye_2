@@ -90,3 +90,57 @@ test("the preset INI matches the golden file and leaves out unavailable models",
 		rmSync(dir, { recursive: true, force: true });
 	}
 });
+
+test("a draft model: its file and arguments go to llama-server only while the file exists", async () => {
+	const { serverCliArgs } = await import("../src/models/preset.ts");
+	const dir = mkdtempSync(join(tmpdir(), "iyye-draft-"));
+	try {
+		writeFileSync(join(dir, "m.gguf"), "");
+		const raw = (extra: Record<string, unknown> = {}) => ({
+			models_dir: dir,
+			models: [
+				{
+					name: "m",
+					file: "m.gguf",
+					ram_required_gb: 1,
+					startup_s: 1,
+					server_args: { temp: 1 },
+					draft: { file: "draft-m.gguf", server_args: { "spec-type": "draft-dflash2", "spec-draft-n-max": 7 } },
+					...extra,
+				},
+			],
+		});
+		const missing = parseRegistry(raw(), dir);
+		assert.equal(missing.models[0]!.available, true, "a missing draft never makes the model unavailable");
+		assert.equal(missing.models[0]!.draft!.available, false);
+		assert.ok(!renderPreset(missing).includes("model-draft"));
+		assert.ok(!renderPreset(missing).includes("spec-type"), "the draft's arguments stay out with it");
+		assert.ok(!serverCliArgs(missing, missing.models[0]!).includes("--spec-type"));
+		writeFileSync(join(dir, "draft-m.gguf"), "");
+		const present = parseRegistry(raw(), dir);
+		assert.match(
+			renderPreset(present),
+			new RegExp(
+				`\\[m\\]\nmodel = .*m\\.gguf\ntemp = 1\nmodel-draft = ${join(dir, "draft-m.gguf")}\nspec-type = draft-dflash2\nspec-draft-n-max = 7\n`,
+			),
+		);
+		const cli = serverCliArgs(present, present.models[0]!);
+		assert.deepEqual(cli.slice(cli.indexOf("--model-draft"), cli.indexOf("--model-draft") + 2), [
+			"--model-draft",
+			join(dir, "draft-m.gguf"),
+		]);
+		assert.ok(cli.includes("--spec-type"));
+		for (const bad of [
+			{ server_args: { "model-draft": "x" } },
+			{ server_args: { md: "x" } },
+			{ draft: { file: "d.gguf", server_args: { "model-draft": "x" } } },
+			{ draft: { file: "d.gguf", extra: 1 } },
+			{ draft: { server_args: {} } },
+			{ server_args: { "spec-type": "x" }, draft: { file: "d.gguf", server_args: { "spec-type": "y" } } },
+		]) {
+			assert.throws(() => parseRegistry(raw(bad), dir), RegistryError, JSON.stringify(bad));
+		}
+	} finally {
+		rmSync(dir, { recursive: true, force: true });
+	}
+});

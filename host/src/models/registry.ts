@@ -47,6 +47,13 @@ export interface ModelSpec {
 	 * llama-server only while the file exists; a missing projector never makes the model itself unavailable.
 	 */
 	mmproj?: { path: string; available: boolean };
+	/**
+	 * A speculative-decoding draft model (registry `draft`: `file` in `models_dir`, and the `server_args` that
+	 * only make sense with it, such as `spec-type`). The file goes to llama-server as `model-draft` and the
+	 * arguments with it, both only while the file exists; a missing draft never makes the model unavailable,
+	 * it only decodes slower. `ram_required_gb` counts the draft.
+	 */
+	draft?: { path: string; available: boolean; serverArgs: ServerArgs };
 }
 
 /** Reasoning depths, in Pi's names for its thinking levels (Pi's "minimal" and "max" are not used). */
@@ -110,7 +117,9 @@ const MODEL_KEYS = new Set([
 	"thinking",
 	"reasoning_effort",
 	"mmproj",
+	"draft",
 ]);
+const DRAFT_KEYS = new Set(["file", "server_args"]);
 const TOP_KEYS = new Set(["models_dir", "defaults", "models"]);
 const NAME_RE = /^[A-Za-z0-9][A-Za-z0-9._-]*$/;
 /** Option names as llama-server accepts them in a preset: lowercase words joined by dashes. */
@@ -139,6 +148,9 @@ const RESERVED_ARGS = new Set([
 	"load-on-startup",
 	"mmproj", // the registry's own `mmproj` key, only while the file exists
 	"mm",
+	"model-draft", // the registry's own `draft` key, only while the file exists
+	"md",
+	"spec-draft-model",
 ]);
 
 export function loadRegistry(path: string): Registry {
@@ -177,6 +189,14 @@ export function parseRegistry(raw: unknown, baseDir: string): Registry {
 		if (!Array.isArray(roles) || !roles.every((r) => typeof r === "string")) {
 			throw new RegistryError(`${where}.roles must be an array of strings`);
 		}
+		const draft = o.draft === undefined ? undefined : draftModel(o.draft, `${where}.draft`, modelsDir);
+		const args = serverArgs(o.server_args ?? {}, `${where}.server_args`);
+		for (const k of Object.keys(draft?.serverArgs ?? {})) {
+			if (k in args)
+				throw new RegistryError(
+					`${where}: option ${JSON.stringify(k)} is in both server_args and draft.server_args`,
+				);
+		}
 		return {
 			name,
 			path,
@@ -184,11 +204,12 @@ export function parseRegistry(raw: unknown, baseDir: string): Registry {
 			startupS: num(o.startup_s, `${where}.startup_s`),
 			roles,
 			description: o.description === undefined ? "" : str(o.description, `${where}.description`),
-			serverArgs: serverArgs(o.server_args ?? {}, `${where}.server_args`),
+			serverArgs: args,
 			thinking: thinking(o.thinking, `${where}.thinking`, efforts),
 			...(efforts ? { reasoningEffort: efforts } : {}),
 			available: shardsExist(path),
 			...(o.mmproj === undefined ? {} : { mmproj: projector(str(o.mmproj, `${where}.mmproj`), modelsDir) }),
+			...(draft ? { draft } : {}),
 		};
 	});
 	return { modelsDir, defaults, models };
@@ -197,6 +218,14 @@ export function parseRegistry(raw: unknown, baseDir: string): Registry {
 function projector(file: string, modelsDir: string): { path: string; available: boolean } {
 	const path = isAbsolute(expandHome(file)) ? expandHome(file) : resolve(modelsDir, file);
 	return { path, available: existsSync(path) };
+}
+
+function draftModel(v: unknown, where: string, modelsDir: string): NonNullable<ModelSpec["draft"]> {
+	const o = obj(v, where);
+	unknownKeys(o, DRAFT_KEYS, where);
+	const file = str(o.file, `${where}.file`);
+	const path = isAbsolute(expandHome(file)) ? expandHome(file) : resolve(modelsDir, file);
+	return { path, available: existsSync(path), serverArgs: serverArgs(o.server_args ?? {}, `${where}.server_args`) };
 }
 
 /** For `x-00001-of-00003.gguf`, every shard must exist; otherwise just the file. */
