@@ -26,7 +26,14 @@ import { isInvestigationEntry } from "../state/observations.ts";
 import { IYYE_SCOPE, type StmEpisode, stmQuery } from "../state/stm.ts";
 import { isForgotten } from "../state/tombstones.ts";
 import { conflictsOf, getBelief } from "./beliefs.ts";
-import { type DocTool, type ExtractedFact, type ExtractionDoc, factSentence, type KnownPerson } from "./extract.ts";
+import {
+	type DocTool,
+	type ExtractedFact,
+	type ExtractionDoc,
+	factSentence,
+	type KnownPerson,
+	normalizeTerm,
+} from "./extract.ts";
 
 export interface FactDoc {
 	docId: string;
@@ -332,6 +339,26 @@ export function searchFacts(db: Db, scopes: readonly string[], text: string, lim
 			 ORDER BY bm25(stm_facts_fts) LIMIT ?`,
 		)
 		.all(q, ...scopes, ...scopes, limit) as StmFact[];
+}
+
+/**
+ * What Iyye told someone, for a stored `fact:` document found in the bank of `scope` (2026-12-27). Its uncited
+ * words create no belief, so without this they were stored and never recalled. Null when there is no such fact:
+ * it is a belief's, it was forgotten, it belongs to another scope, or the owner said since that it was wrong.
+ */
+export function toldFact(db: Db, documentId: string, scope: string): StmFact | null {
+	const f = db
+		.prepare(
+			"SELECT * FROM stm_facts WHERE id = ? AND scope = ? AND modality = 'told_by_iyye' AND belief_id IS NULL AND state = 'merged'",
+		)
+		.get(documentId.replace(/^fact:/, ""), scope) as StmFact | undefined;
+	if (!f) return null;
+	const wrong = db
+		.prepare(
+			"SELECT 1 FROM belief_suppressions WHERE fact_key = ? AND object_norm = ? AND negated = ? AND until_at >= ?",
+		)
+		.get(f.fact_key, normalizeTerm(f.object), f.negated, f.said_at);
+	return wrong ? null : f;
 }
 
 /**

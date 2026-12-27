@@ -17,7 +17,8 @@
 
 import { type BeliefReader, offerBeliefs } from "../facts/disclosure.ts";
 import { factSentence } from "../facts/extract.ts";
-import { searchFacts } from "../facts/store.ts";
+import { type StmFact, searchFacts, toldFact } from "../facts/store.ts";
+import { lapsed, startNote, statedStart } from "../facts/when.ts";
 import type { Logger } from "../log.ts";
 import { notesForNamed } from "../people/people.ts";
 import { accountsOf, getContact, linkOf, OWNER_CONTACT_ID } from "../state/contacts.ts";
@@ -25,7 +26,7 @@ import type { Db } from "../state/db.ts";
 import { isInvestigationEntry } from "../state/observations.ts";
 import { IYYE_SCOPE, searchStm } from "../state/stm.ts";
 import { pendingBankDeletions } from "../state/tombstones.ts";
-import { type HindsightClient, HindsightError } from "./hindsight.ts";
+import { type HindsightClient, HindsightError, type LtmResult } from "./hindsight.ts";
 import { SPEAKER_IYYE, SPEAKER_PERSON, SPEAKER_PROBE, STRUCTURED_TAG } from "./provenance.ts";
 
 export interface MemoryReader {
@@ -36,9 +37,10 @@ export interface MemoryReader {
 export interface RecallItem {
 	/**
 	 * today: STM; memory: Hindsight; belief: the fact ledger's beliefs, already labelled (plan 0.011 F4);
+	 * told: what Iyye told someone on an earlier day (Hindsight's stored facts), its own words and no evidence;
 	 * note: the owner's own note about a person the question names (plan 0.005 Stage 2, owner turns only).
 	 */
-	source: "today" | "memory" | "belief" | "note";
+	source: "today" | "memory" | "belief" | "told" | "note";
 	/** Whose conversation it came from, when it is not the reader's own. */
 	from: string | null;
 	/** ISO time it was said (STM) or the fact's date (LTM), if known. */
@@ -91,6 +93,8 @@ export const STRONG_RELEVANCE = 0.3;
 const BELIEF_ITEMS = 4;
 /** Today's structured facts offered per recall (plan 0.011 F1). */
 const FACT_ITEMS = 3;
+/** What Iyye told someone on earlier days, offered per recall: most stored facts are these, so they are held back. */
+const TOLD_ITEMS = 3;
 /** Items a bank about a person the question names contributes regardless of score. */
 const NAMED_ITEMS = 3;
 
@@ -214,7 +218,7 @@ export class MemoryGateway {
 				from: f.scope === reader.scope ? null : this.label(f.scope),
 				when: f.said_at,
 				text: clip(
-					`Fact: ${factSentence({ ...f, negated: f.negated === 1 })}${f.hedged ? " (said with doubt)" : ""}`,
+					`Fact: ${factSentence({ ...f, negated: f.negated === 1 })}${factStart(f, this.d.now())}${f.hedged ? " (said with doubt)" : ""}`,
 				),
 			});
 		}
@@ -321,7 +325,7 @@ export class MemoryGateway {
 				.flatMap((x) => (x?.belief_id ? [x.belief_id] : []));
 			if (viaFacts.length && offered.size < BELIEF_ITEMS) offer(viaFacts, "");
 			for (const { r, f } of ranked) {
-				if (f.tags.includes(STRUCTURED_TAG)) continue;
+				if (f.tags.includes(STRUCTURED_TAG)) continue; // offered above and below, from the ledger's own row
 				const key = f.text.replace(/\s+/g, " ").trim().toLowerCase();
 				if (seen.has(key)) continue;
 				seen.add(key);
@@ -339,12 +343,52 @@ export class MemoryGateway {
 					text: clip(f.text),
 				});
 			}
+			if (opts.includeIyye !== false) items.push(...this.told(reader, results));
 			return { items: [...items, ...ltmItems.slice(0, this.d.maxItems * 2)], ltm: true };
 		} catch (err) {
 			this.banks = null; // a bank may have been deleted (scripts/memory-clear.ts): list them again next time
 			this.d.log.warn("memory: long-term recall unavailable, using STM only", { error: (err as Error).message });
 			return { items, ltm: false };
 		}
+	}
+
+	/**
+	 * What Iyye told people on earlier days (2026-12-27), from the banks this reader may read: the wording is the
+	 * ledger's, the bank only finds it. Only relevant ones, except the reader's own best match (a question in
+	 * another language, or about "my son", can score low); a claim repeated is counted once, its latest telling.
+	 */
+	private told(reader: MemoryReader, results: { scope: string; results: LtmResult[] }[]): RecallItem[] {
+		const now = this.d.now();
+		const found = results
+			.flatMap((r) =>
+				r.results
+					.flatMap((f) => {
+						const fact = f.document_id?.startsWith("fact:") ? toldFact(this.d.db, f.document_id, r.scope) : null;
+						return fact ? [{ fact, score: f.score, scope: r.scope }] : [];
+					})
+					.filter((x, rank) => (x.score ?? 0) >= STRONG_RELEVANCE || (rank === 0 && r.scope === reader.scope)),
+			)
+			.sort((a, b) => (b.score ?? 0) - (a.score ?? 0) || b.fact.said_at.localeCompare(a.fact.said_at));
+		const latest = new Map<string, (typeof found)[number]>();
+		for (const x of found) {
+			const key = `${x.scope}|${x.fact.fact_key}|${x.fact.negated}|${x.fact.object.toLowerCase()}`;
+			const other = latest.get(key);
+			if (!other || x.fact.said_at > other.fact.said_at) latest.set(key, x);
+		}
+		return [...latest.values()].slice(0, TOLD_ITEMS).map(({ fact, scope }) => {
+			const own = scope === reader.scope;
+			const who = own ? (reader.principal === "owner" ? "the owner" : "them") : this.label(scope);
+			const past = lapsed(fact.time_frame, fact.said_at, now);
+			return {
+				source: "told",
+				said: "iyye",
+				from: own ? null : this.label(scope),
+				when: fact.said_at,
+				text: clip(
+					`You told ${who}${past ? ` (${past})` : ""}: ${factSentence({ ...fact, negated: fact.negated === 1 })}${factStart(fact, now)}`,
+				),
+			};
+		});
 	}
 
 	/** The request-local evidence block for a turn, or null when nothing was recalled. */
@@ -439,8 +483,9 @@ export class MemoryGateway {
  */
 export async function ownerOwnRecall(gateway: Pick<MemoryGateway, "recall">, topic: string): Promise<string | null> {
 	const r = await gateway.recall({ scope: "owner", principal: "owner" }, topic);
+	// …nor what Iyye told the owner: its own words are no evidence, and may be about someone.
 	// …nor the owner's notes about people: they are about someone `/forget` must be able to reach.
-	const own = r.items.filter((i) => i.from === null && i.source !== "belief" && i.source !== "note");
+	const own = r.items.filter((i) => i.from === null && !["belief", "note", "told"].includes(i.source));
 	return own.length ? formatRecalled({ ...r, items: own }) : null;
 }
 
@@ -477,6 +522,11 @@ export function formatRecalled(r: Recalled): string {
 		...lines,
 		"</memory>",
 	].join("\n");
+}
+
+/** A fact's stated start date, in words; empty when nobody stated one. */
+function factStart(f: Pick<StmFact, "time_frame" | "valid_from" | "said_at">, now: Date): string {
+	return statedStart(f.time_frame, f.valid_from, f.said_at) ? startNote(f.time_frame, f.valid_from, now) : "";
 }
 
 /**

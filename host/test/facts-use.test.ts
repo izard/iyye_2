@@ -20,7 +20,7 @@ import { privateReason, processFacts } from "../src/facts/extract.ts";
 import type { StmFact } from "../src/facts/store.ts";
 import { silentLogger } from "../src/log.ts";
 import { forgetRecords, forgetTarget } from "../src/memory/forget.ts";
-import { MemoryGateway } from "../src/memory/gateway.ts";
+import { formatRecalled, MemoryGateway, ownerOwnRecall } from "../src/memory/gateway.ts";
 import { NightWork } from "../src/memory/night.ts";
 import { collectSignals } from "../src/motivation/signals.ts";
 import { MotivationTracker } from "../src/motivation/tracker.ts";
@@ -185,14 +185,14 @@ describe("F4: who may be told what (owner decision 1, revised)", () => {
 		assert.ok(owner.some((t) => /Julia said · 3 days ago\] Julia plays the violin/.test(t)));
 		const anna = offered(db, reader("anna", true), "Julia violin dentist lives Munich Roblox Bunin memory");
 		assert.deepEqual(anna.sort(), [
-			"[possibly 0.60 · Iyye relayed a source · 3 days ago] Bunin won the Nobel Prize in 1933",
-			"[very likely 0.85 · Jacob said · 3 days ago] Jacob plays Roblox Studio",
-			"[very likely 0.85 · Julia said · 3 days ago] Julia plays the violin",
+			"[possibly 0.60 · Iyye relayed a source · 3 days ago] Bunin won the Nobel Prize in 1933 (since 2026-10-05)",
+			"[very likely 0.85 · Jacob said · 3 days ago] Jacob plays Roblox Studio (since 2026-10-05)",
+			"[very likely 0.85 · Julia said · 3 days ago] Julia plays the violin (since 2026-10-05)",
 		]);
 		// Julia's own private fact reaches Julia; the owner's address does not.
 		const julia = offered(db, reader("julia", true), "dentist Munich");
 		assert.deepEqual(julia, [
-			"[very likely 0.85 · you said · 3 days ago] Julia has an appointment: a dentist appointment on Friday",
+			"[very likely 0.85 · you said · 3 days ago] Julia has an appointment: a dentist appointment on Friday (since 2026-10-05)",
 		]);
 	});
 
@@ -201,8 +201,8 @@ describe("F4: who may be told what (owner decision 1, revised)", () => {
 		world(db);
 		const jacob = offered(db, reader("jacob", false), "Julia violin Roblox Bunin memory");
 		assert.deepEqual(jacob.sort(), [
-			"[possibly 0.60 · Iyye relayed a source · 3 days ago] Bunin won the Nobel Prize in 1933",
-			"[very likely 0.85 · you said · 3 days ago] Jacob plays Roblox Studio",
+			"[possibly 0.60 · Iyye relayed a source · 3 days ago] Bunin won the Nobel Prize in 1933 (since 2026-10-05)",
+			"[very likely 0.85 · you said · 3 days ago] Jacob plays Roblox Studio (since 2026-10-05)",
 		]);
 		assert.ok(!offered(db, reader("anna", true), "memory 128").some((t) => /128 GB/.test(t)));
 	});
@@ -226,7 +226,7 @@ describe("F4: who may be told what (owner decision 1, revised)", () => {
 		assert.match(await cmd.command(["private", violin.id.slice(0, 8)], "owner_web"), /private/);
 		const anna = offered(db, reader("anna", true), "Julia violin dentist");
 		assert.deepEqual(anna, [
-			"[very likely 0.85 · Julia said · 3 days ago] Julia has an appointment: a dentist appointment on Friday",
+			"[very likely 0.85 · Julia said · 3 days ago] Julia has an appointment: a dentist appointment on Friday (since 2026-10-05)",
 		]);
 		assert.match(await cmd.command(["julia"], "owner_web"), /shareable with trusted contacts \(your choice\)/);
 		db.prepare("UPDATE beliefs SET p = 0.25 WHERE id = ?").run(dentist.id);
@@ -283,7 +283,10 @@ describe("F4: who may be told what (owner decision 1, revised)", () => {
 				JSON.stringify(forAnna.items),
 			);
 			assert.ok(
-				forAnna.items.some((i) => i.text === "[very likely 0.85 · Julia said · 3 days ago] Julia plays the violin"),
+				forAnna.items.some(
+					(i) =>
+						i.text === "[very likely 0.85 · Julia said · 3 days ago] Julia plays the violin (since 2026-10-05)",
+				),
 			);
 			assert.ok(!forAnna.items.some((i) => /dentist|Munich/.test(i.text)), "nothing private");
 			const forOwner = await gw.recall({ scope: "owner", principal: "owner" }, "Does Julia play an instrument?");
@@ -459,5 +462,199 @@ describe("F5: the switch that retires Hindsight's own turn extraction", () => {
 			() => loadConfig({ IYYE2_FACTS_TURNS: "ledger", IYYE2_FACTS_MERGE: "0" }),
 			/needs IYYE2_FACTS_EXTRACT/,
 		);
+	});
+});
+
+describe("dates in recall, and what Iyye told people (2026-12-27)", () => {
+	const later = (days: number) => new Date(T0.getTime() + days * 86_400_000);
+	const lines = (db: Db, q: string, days: number, limit = 10) =>
+		offerBeliefs(db, reader("owner", true), q, { minP: 0.3, limit, now: later(days) }).map((b) => b.text);
+	const julia = (db: Db, o: Partial<StmFact> & { id: string; object: string; fact_key: string }) =>
+		fact(db, { source: "julia", scope: "contact:julia", subject: "Julia", valid_from: "2026-10-07", ...o });
+
+	test("a start date is shown only when it was stated, never the day the fact was said", () => {
+		const db = freshDb();
+		julia(db, { id: "a", object: "the violin", fact_key: "julia|plays" });
+		julia(db, { id: "b", object: "Kiel", fact_key: "julia|lives_in", valid_from: "2024-03-01" });
+		julia(db, {
+			id: "c",
+			object: "an exam",
+			fact_key: "julia|has_appointment",
+			valid_from: "2026-10-01",
+			time_frame: "dated",
+		});
+		julia(db, {
+			id: "d",
+			object: "a trip",
+			fact_key: "julia|plans_to",
+			valid_from: "2026-11-20",
+			time_frame: "dated",
+		});
+		julia(db, { id: "e", object: "chess", fact_key: "julia|likes", valid_from: "2026-10-06" }); // a day off
+		const all = lines(db, "Julia", 3).map((t) => t.replace(/^.*\] /, ""));
+		assert.deepEqual(all.sort(), [
+			"Julia has an appointment: an exam (dated 2026-10-01)",
+			"Julia likes chess",
+			"Julia lives in Kiel (since 2024-03-01)",
+			"Julia plans to a trip (from 2026-11-20, not yet)",
+			"Julia plays the violin",
+		]);
+	});
+
+	test("a fact about a day now past is marked and comes last, never hidden; said again, it is not past", () => {
+		const db = freshDb();
+		julia(db, { id: "a", object: "tired", fact_key: "julia|feels", time_frame: "today" });
+		julia(db, { id: "b", object: "the violin", fact_key: "julia|plays" });
+		julia(db, { id: "c", object: "a new job", fact_key: "julia|looks_for", time_frame: "recent" });
+		julia(db, { id: "d", object: "teacher", fact_key: "julia|works_as", time_frame: "session" });
+		assert.ok(!lines(db, "Julia", 0).some((t) => /day only|changed/.test(t)));
+		const after = lines(db, "Julia tired", 3);
+		assert.equal(
+			after.at(-1),
+			"[very likely 0.85 · Julia said · 3 days ago · about that day only] Julia feels tired",
+		);
+		assert.equal(after.filter((t) => /day only|changed/.test(t)).length, 1);
+		assert.ok(!lines(db, "Julia tired", 3, 3).some((t) => /tired/.test(t)), "it takes no other belief's place");
+		assert.equal(lines(db, "Julia", 40).filter((t) => /40 days ago · may have changed since\]/.test(t)).length, 1);
+		julia(db, {
+			id: "e",
+			object: "tired",
+			fact_key: "julia|feels",
+			time_frame: "today",
+			said_at: later(3).toISOString(),
+			valid_from: "2026-10-10",
+		});
+		assert.ok(lines(db, "Julia tired", 3).some((t) => /· today\] Julia feels tired/.test(t)));
+	});
+
+	test("what Iyye told someone is recalled as its own words, for that person and the owner only", async () => {
+		const db = freshDb();
+		const ltm = new FakeLtm();
+		await ltm.start();
+		try {
+			const c = ltm.client();
+			const tell = async (id: string, scope: string, object: string, more: Partial<StmFact> = {}) => {
+				fact(db, {
+					id,
+					source: "iyye",
+					scope,
+					modality: "told_by_iyye",
+					object,
+					fact_key: "mamba|has",
+					subject: "Mamba",
+					valid_from: "2026-10-07",
+					...more,
+				});
+				const bank = scope === "owner" ? "iyye-owner" : `iyye-contact-${scope.slice(8)}`;
+				await c.ensureBank(bank, { retainMission: "m", replyMission: "r", observations: true });
+				await c.retain(bank, {
+					documentId: `fact:${id}`,
+					content: `Mamba has ${object} RAW`,
+					context: "c",
+					timestamp: T0.toISOString(),
+					tags: ["speaker:iyye", "structured-fact"],
+					metadata: {},
+				});
+			};
+			await tell("t1", "contact:julia", "linear time");
+			await tell("t2", "owner", "a state space");
+			assert.equal(
+				(db.prepare("SELECT count(*) AS n FROM beliefs").get() as { n: number }).n,
+				0,
+				"its own words create no belief",
+			);
+			const gw = new MemoryGateway({ db, ltm: c, log: silentLogger, now: () => later(3) });
+			const q = "What about Mamba?";
+			const own = { scope: "contact:julia", principal: "contact" } as const;
+			const owner = { scope: "owner", principal: "owner" } as const;
+			const told = async (r: Parameters<typeof gw.recall>[0], o = {}) =>
+				(await gw.recall(r, q, o)).items.filter((i) => i.source === "told");
+			assert.deepEqual(
+				(await told(own)).map((i) => [i.text, i.said, i.from]),
+				[["You told them: Mamba has linear time", "iyye", null]],
+			);
+			assert.match(
+				formatRecalled(await gw.recall(own, q)),
+				/- \[remembered, 2026-10-07 10:00, your own earlier words, not evidence\] You told them: Mamba has linear time/,
+			);
+			assert.deepEqual(await told({ scope: "contact:anna", principal: "contact" }), [], "nobody else's");
+			assert.deepEqual(
+				(await told(owner)).map((i) => i.text),
+				["You told the owner: Mamba has a state space"],
+				"another person's conversation speaks only when it is a strong match",
+			);
+			assert.deepEqual(await told(own, { includeIyye: false }), []);
+			assert.equal(await ownerOwnRecall(gw, q), null, "no evidence for Iyye's own work");
+
+			ltm.recallResults.set("iyye-contact-julia", [
+				{ text: "RAW", tags: ["structured-fact"], score: 0.9, document_id: "fact:t1" },
+				{ text: "RAW", tags: ["structured-fact"], score: 0.9, document_id: "fact:t2" },
+				{ text: "RAW", tags: ["structured-fact"], score: 0.9, document_id: "fact:gone" },
+			]);
+			assert.deepEqual(
+				(await told(owner)).map((i) => [i.text, i.from]),
+				[
+					['You told contact "Julia": Mamba has linear time', 'contact "Julia"'],
+					["You told the owner: Mamba has a state space", null],
+				],
+				"never a fact of another scope, nor one the ledger no longer has",
+			);
+
+			db.prepare("INSERT INTO belief_suppressions VALUES ('mamba|has', 'linear time', 0, ?, 'owner')").run(
+				later(1).toISOString(),
+			);
+			assert.deepEqual(await told(own), [], "the owner said since that it was wrong");
+			db.prepare("DELETE FROM belief_suppressions").run();
+			assert.equal((await told(own)).length, 1);
+			const t = forgetTarget(db, getContact(db, "julia")!);
+			assert.ok(typeof t !== "string");
+			forgetRecords(db, t, "owner_web", later(2).toISOString());
+			assert.deepEqual(await told(own), [], "forgotten");
+		} finally {
+			await ltm.stop();
+		}
+	});
+
+	test("at most three of them, a repeated one once with its latest date", async () => {
+		const db = freshDb();
+		const ltm = new FakeLtm();
+		await ltm.start();
+		try {
+			const c = ltm.client();
+			await c.ensureBank("iyye-owner", { retainMission: "m", replyMission: "r", observations: true });
+			for (let i = 0; i < 6; i++)
+				fact(db, {
+					id: `t${i}`,
+					source: "iyye",
+					scope: "owner",
+					modality: "told_by_iyye",
+					object: i < 2 ? "same" : `value ${i}`,
+					fact_key: "mamba|has",
+					subject: "Mamba",
+					valid_from: "2026-10-07",
+					said_at: new Date(T0.getTime() + i * 60_000).toISOString(),
+				});
+			ltm.recallResults.set(
+				"iyye-owner",
+				[0, 1, 2, 3, 4, 5].map((i) => ({
+					text: "RAW",
+					tags: ["structured-fact"],
+					score: 0.9 - i / 100,
+					document_id: `fact:t${i}`,
+				})),
+			);
+			const gw = new MemoryGateway({ db, ltm: c, log: silentLogger, now: () => later(3) });
+			const r = await gw.recall({ scope: "owner", principal: "owner" }, "What about Mamba?");
+			assert.deepEqual(
+				r.items.map((i) => [i.text, i.when?.slice(11, 16)]),
+				[
+					["You told the owner: Mamba has same", "10:01"],
+					["You told the owner: Mamba has value 2", "10:02"],
+					["You told the owner: Mamba has value 3", "10:03"],
+				],
+			);
+		} finally {
+			await ltm.stop();
+		}
 	});
 });

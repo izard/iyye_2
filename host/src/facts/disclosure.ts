@@ -24,6 +24,7 @@ import type { Db } from "../state/db.ts";
 import { IYYE_SCOPE } from "../state/stm.ts";
 import { type Belief, type Evidence, evidenceOf, getBelief } from "./beliefs.ts";
 import { factSentence } from "./extract.ts";
+import { ago, lapsed, startNote, statedStart } from "./when.ts";
 
 export interface BeliefReader {
 	principal: "owner" | "contact";
@@ -100,12 +101,15 @@ const LABELS: [number, string][] = [
 	[0, "uncertain"],
 ];
 
-function ago(iso: string, now: Date): string {
-	const days = Math.floor((now.getTime() - Date.parse(iso)) / 86_400_000);
-	return days <= 0 ? "today" : days === 1 ? "yesterday" : `${days} days ago`;
+/** When the belief was last supported by evidence the reader may see. */
+function lastSaid(evidence: readonly Evidence[]): string {
+	return evidence.map((e) => e.said_at ?? e.at).reduce((x, at) => (at > x ? at : x));
 }
 
-/** "[likely 0.85 · Julia said · 3 days ago] Julia plays the violin". */
+/**
+ * "[likely 0.85 · Julia said · 3 days ago] Julia plays the violin (since 2024-03-01)". A start date only when
+ * evidence this reader may see stated it; "about that day only" when its time frame has passed (`when.ts`).
+ */
 export function beliefLine(db: Db, b: Belief, evidence: readonly Evidence[], reader: BeliefReader, now: Date): string {
 	const label = LABELS.find(([min]) => b.p >= min)![1];
 	const who = (e: Evidence) => {
@@ -116,13 +120,23 @@ export function beliefLine(db: Db, b: Belief, evidence: readonly Evidence[], rea
 		return `${getContact(db, e.source)?.display_name ?? "someone"} said`;
 	};
 	const sources = [...new Set(evidence.map(who))].slice(0, 3).join(", ");
-	const latest = evidence.reduce((x, e) => (e.at > x ? e.at : x), evidence[0]!.at);
+	const latest = lastSaid(evidence);
+	const started = evidence.some(
+		(e) =>
+			e.effective_known === 1 &&
+			e.effective_at === b.valid_from &&
+			e.said_at &&
+			statedStart(b.time_frame, b.valid_from, e.said_at),
+	);
+	const past = b.state === "closed" ? null : lapsed(b.time_frame, latest, now);
 	// Plan 0.013 E1: a value that never held (a same-date value that lost) is disputed, not past history; a
 	// value from a date still to come is planned, not holding.
 	const today = now.toISOString().slice(0, 10);
 	const validity =
 		b.state !== "closed"
-			? ""
+			? started
+				? startNote(b.time_frame, b.valid_from, now)
+				: ""
 			: b.valid_to && b.valid_to === b.valid_from
 				? " (disputed: another value was given for the same time)"
 				: b.valid_to
@@ -130,7 +144,7 @@ export function beliefLine(db: Db, b: Belief, evidence: readonly Evidence[], rea
 					: b.valid_from > today
 						? ` (from ${b.valid_from}, not yet)`
 						: "";
-	return `[${label} ${b.p.toFixed(2)} · ${sources} · ${ago(latest, now)}] ${factSentence({ ...b, negated: b.negated === 1 })}${validity}`;
+	return `[${label} ${b.p.toFixed(2)} · ${sources} · ${ago(latest, now)}${past ? ` · ${past}` : ""}] ${factSentence({ ...b, negated: b.negated === 1 })}${validity}`;
 }
 
 /**
@@ -152,15 +166,17 @@ export function offerBeliefs(
 			.all(q) as { belief_id: string }[])
 			ids.add(r.belief_id);
 	}
-	const out: OfferedBelief[] = [];
+	const found: OfferedBelief[] = [];
 	for (const id of ids) {
 		const b = getBelief(db, id);
 		if (!b || b.p < o.minP) continue;
 		const evidence = visibleEvidence(db, b, reader);
 		if (!evidence) continue;
-		out.push({ belief: b, evidence, text: beliefLine(db, b, evidence, reader, o.now), when: b.updated_at });
-		if (out.length >= o.limit) break;
+		found.push({ belief: b, evidence, text: beliefLine(db, b, evidence, reader, o.now), when: b.updated_at });
 	}
+	// What was only about a day now past never takes the place of a belief that may still hold.
+	const past = (x: OfferedBelief) => lapsed(x.belief.time_frame, lastSaid(x.evidence), o.now) !== null;
+	const out = [...found.filter((x) => !past(x)), ...found.filter(past)].slice(0, Math.max(0, o.limit));
 	const at = o.now.toISOString();
 	for (const x of out) db.prepare("UPDATE beliefs SET recalled_at = ? WHERE id = ?").run(at, x.belief.id);
 	return out;

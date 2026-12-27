@@ -46,7 +46,7 @@ export class FakeLtm {
 	/** Scripted recall answers per bank; `score` is sent as Hindsight's reranker score. */
 	readonly recallResults = new Map<
 		string,
-		{ text: string; occurred_start?: string; tags?: string[]; score?: number }[]
+		{ text: string; occurred_start?: string; tags?: string[]; score?: number; document_id?: string }[]
 	>();
 	readonly recalls: { bank: string; query: string }[] = [];
 	readonly docs = new Map<string, FakeDoc>();
