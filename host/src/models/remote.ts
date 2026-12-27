@@ -39,12 +39,11 @@ import { Agent, request } from "node:https";
 import { slotContext } from "../integration/pi/runtime.ts";
 import type { Logger } from "../log.ts";
 import type { ModelLease, OpResult } from "./manager.ts";
+import { readJsonBody, replyError } from "./openai-http.ts";
 import { findModel, type ModelSpec, type Registry } from "./registry.ts";
 import { RemoteConfigError, type RemoteModelConfig, remoteName } from "./remote-config.ts";
 
 export { parseRemoteModel, RemoteConfigError, type RemoteModelConfig, remoteName } from "./remote-config.ts";
-
-const MAX_BODY_BYTES = 8 * 1024 * 1024;
 
 /**
  * Add the remote model to the registry, described by the registry entry of the model it serves (thinking,
@@ -138,7 +137,7 @@ export class RemoteModels {
 		this.server = createServer((req, res) => {
 			this.handle(req, res).catch((err: unknown) => {
 				this.o.log.error("remote: request failed", { error: (err as Error).message });
-				if (!res.headersSent) reply(res, 502, "upstream error");
+				if (!res.headersSent) replyError(res, 502, "upstream error");
 				else res.destroy();
 			});
 		});
@@ -302,18 +301,12 @@ export class RemoteModels {
 
 	private async handle(req: IncomingMessage, res: ServerResponse): Promise<void> {
 		const path = (req.url ?? "/").split("?")[0];
-		if (req.method !== "POST" || path !== "/v1/chat/completions") return reply(res, 404, "not found");
+		if (req.method !== "POST" || path !== "/v1/chat/completions") return replyError(res, 404, "not found");
 		if (this.inUse === 0 || this.current.state !== "up")
-			return reply(res, 503, `the remote model is not leased or ${this.endpoint} is not up`, "unavailable");
-		const body = await readBody(req);
-		if (body === null) return reply(res, 413, "request too large");
-		let payload: Record<string, unknown>;
-		try {
-			payload = JSON.parse(body) as Record<string, unknown>;
-		} catch {
-			return reply(res, 400, "body must be JSON");
-		}
-		if (payload.model !== this.name) return reply(res, 400, `only ${this.name} is served here`);
+			return replyError(res, 503, `the remote model is not leased or ${this.endpoint} is not up`, "unavailable");
+		const payload = await readJsonBody(req, res);
+		if (!payload) return;
+		if (payload.model !== this.name) return replyError(res, 400, `only ${this.name} is served here`);
 		payload.model = this.servedId ?? this.o.config.model; // the endpoint's own name for it
 		const gen = this.generation;
 		const abort = new AbortController();
@@ -356,7 +349,7 @@ export class RemoteModels {
 				// The connection to the other machine broke: the work waits for it, it did not fail.
 				this.lost("unreachable", `connection lost: ${(err as Error).message}`);
 			}
-			if (!res.headersSent) reply(res, 503, `${this.endpoint} is unreachable`, "unavailable");
+			if (!res.headersSent) replyError(res, 503, `${this.endpoint} is unreachable`, "unavailable");
 			else res.destroy();
 		} finally {
 			this.inflight.delete(abort);
@@ -367,21 +360,4 @@ export class RemoteModels {
 /** Read a secret file (0600) at each use, so a replaced file applies without a restart. */
 export function secretFile(path: string): () => string {
 	return () => readFileSync(path, "utf8").trim();
-}
-
-function reply(res: ServerResponse, status: number, message: string, type = "invalid_request_error"): void {
-	res.req.resume();
-	res.writeHead(status, { "content-type": "application/json", connection: "close" });
-	res.end(JSON.stringify({ error: { code: status, message, type } }));
-}
-
-async function readBody(req: IncomingMessage): Promise<string | null> {
-	const chunks: Buffer[] = [];
-	let size = 0;
-	for await (const chunk of req) {
-		size += (chunk as Buffer).length;
-		if (size > MAX_BODY_BYTES) return null;
-		chunks.push(chunk as Buffer);
-	}
-	return Buffer.concat(chunks).toString("utf8");
 }

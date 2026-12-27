@@ -25,8 +25,7 @@
 
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from "node:http";
 import type { Logger } from "../log.ts";
-
-const MAX_BODY_BYTES = 8 * 1024 * 1024;
+import { readJsonBody, replyError } from "../models/openai-http.ts";
 
 export interface PassthroughLease {
 	readonly model: string;
@@ -81,7 +80,7 @@ export class MemoryPassthrough {
 		this.server = createServer((req, res) => {
 			this.handle(req, res).catch((err: unknown) => {
 				this.o.log.error("passthrough: request failed", { error: (err as Error).message });
-				if (!res.headersSent) reply(res, 502, "upstream error");
+				if (!res.headersSent) replyError(res, 502, "upstream error");
 				else res.destroy();
 			});
 		});
@@ -154,7 +153,7 @@ export class MemoryPassthrough {
 	}
 
 	private async handle(req: IncomingMessage, res: ServerResponse): Promise<void> {
-		if (req.headers.authorization !== `Bearer ${this.o.key()}`) return reply(res, 401, "unauthorized");
+		if (req.headers.authorization !== `Bearer ${this.o.key()}`) return replyError(res, 401, "unauthorized");
 		const path = (req.url ?? "/").split("?")[0];
 		if (req.method === "GET" && path === "/v1/models") {
 			req.resume();
@@ -162,16 +161,10 @@ export class MemoryPassthrough {
 			res.end(JSON.stringify({ object: "list", data: [{ id: "iyye-memory", object: "model" }] }));
 			return;
 		}
-		if (req.method !== "POST" || path !== "/v1/chat/completions") return reply(res, 404, "not found");
+		if (req.method !== "POST" || path !== "/v1/chat/completions") return replyError(res, 404, "not found");
 		if (!this.isAdmitted(this.current)) return notAdmitted(res);
-		const body = await readBody(req);
-		if (body === null) return reply(res, 413, "request too large");
-		let payload: Record<string, unknown>;
-		try {
-			payload = JSON.parse(body) as Record<string, unknown>;
-		} catch {
-			return reply(res, 400, "body must be JSON");
-		}
+		const payload = await readJsonBody(req, res);
+		if (!payload) return;
 		// Check again: the admission may have closed while the body arrived, and the
 		// gate may already have released the device. Nothing below awaits before inflight.add.
 		const cur = this.current;
@@ -203,7 +196,7 @@ export class MemoryPassthrough {
 			res.end();
 		} catch (err) {
 			if (abort.signal.aborted) {
-				if (!res.headersSent) reply(res, 503, "memory call aborted", "unavailable");
+				if (!res.headersSent) replyError(res, 503, "memory call aborted", "unavailable");
 				else res.destroy();
 			} else {
 				throw err;
@@ -216,22 +209,5 @@ export class MemoryPassthrough {
 }
 
 function notAdmitted(res: ServerResponse): void {
-	reply(res, 503, "memory work is not admitted now; Iyye schedules it", "unavailable");
-}
-
-function reply(res: ServerResponse, status: number, message: string, type = "invalid_request_error"): void {
-	res.req.resume(); // discard an unread body, or the client sees a reset instead of this answer
-	res.writeHead(status, { "content-type": "application/json", connection: "close" });
-	res.end(JSON.stringify({ error: { code: status, message, type } }));
-}
-
-async function readBody(req: IncomingMessage): Promise<string | null> {
-	const chunks: Buffer[] = [];
-	let size = 0;
-	for await (const chunk of req) {
-		size += (chunk as Buffer).length;
-		if (size > MAX_BODY_BYTES) return null;
-		chunks.push(chunk as Buffer);
-	}
-	return Buffer.concat(chunks).toString("utf8");
+	replyError(res, 503, "memory work is not admitted now; Iyye schedules it", "unavailable");
 }
