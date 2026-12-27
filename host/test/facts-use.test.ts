@@ -20,7 +20,7 @@ import { privateReason, processFacts } from "../src/facts/extract.ts";
 import type { StmFact } from "../src/facts/store.ts";
 import { silentLogger } from "../src/log.ts";
 import { forgetRecords, forgetTarget } from "../src/memory/forget.ts";
-import { formatRecalled, MemoryGateway, ownerOwnRecall } from "../src/memory/gateway.ts";
+import { formatRecalled, MemoryGateway, ownerOwnRecall, sameClaim } from "../src/memory/gateway.ts";
 import { NightWork } from "../src/memory/night.ts";
 import { collectSignals } from "../src/motivation/signals.ts";
 import { MotivationTracker } from "../src/motivation/tracker.ts";
@@ -575,7 +575,10 @@ describe("dates in recall, and what Iyye told people (2026-12-27)", () => {
 			);
 			assert.match(
 				formatRecalled(await gw.recall(own, q)),
-				/- \[remembered, 2026-10-07 10:00, your own earlier words, not evidence\] You told them: Mamba has linear time/,
+				new RegExp(
+					`- \\[remembered, 2026-10-07 ${String(T0.getHours()).padStart(2, "0")}:00, your own earlier words, not evidence\\] You told them: Mamba has linear time\\n\\(What you told them is a selection, not all`,
+				),
+				"the local time, and that there may be more",
 			);
 			assert.deepEqual(await told({ scope: "contact:anna", principal: "contact" }), [], "nobody else's");
 			assert.deepEqual(
@@ -615,28 +618,29 @@ describe("dates in recall, and what Iyye told people (2026-12-27)", () => {
 		}
 	});
 
-	test("at most three of them, a repeated one once with its latest date", async () => {
+	test("at most six of them, the rest counted; one told again in nearly the same words is one, with its first day", async () => {
 		const db = freshDb();
 		const ltm = new FakeLtm();
 		await ltm.start();
 		try {
 			const c = ltm.client();
 			await c.ensureBank("iyye-owner", { retainMission: "m", replyMission: "r", observations: true });
-			for (let i = 0; i < 6; i++)
+			for (let i = 0; i < 10; i++)
 				fact(db, {
 					id: `t${i}`,
 					source: "iyye",
 					scope: "owner",
 					modality: "told_by_iyye",
-					object: i < 2 ? "same" : `value ${i}`,
+					object:
+						i === 0 ? "a separate 51B-parameter table" : i === 1 ? "separate 51B parameter table" : `value ${i}`,
 					fact_key: "mamba|has",
 					subject: "Mamba",
 					valid_from: "2026-10-07",
-					said_at: new Date(T0.getTime() + i * 60_000).toISOString(),
+					said_at: later(i === 0 ? 2 : 0).toISOString(),
 				});
 			ltm.recallResults.set(
 				"iyye-owner",
-				[0, 1, 2, 3, 4, 5].map((i) => ({
+				[0, 1, 2, 3, 4, 5, 6, 7, 8, 9].map((i) => ({
 					text: "RAW",
 					tags: ["structured-fact"],
 					score: 0.9 - i / 100,
@@ -646,15 +650,42 @@ describe("dates in recall, and what Iyye told people (2026-12-27)", () => {
 			const gw = new MemoryGateway({ db, ltm: c, log: silentLogger, now: () => later(3) });
 			const r = await gw.recall({ scope: "owner", principal: "owner" }, "What about Mamba?");
 			assert.deepEqual(
-				r.items.map((i) => [i.text, i.when?.slice(11, 16)]),
+				r.items.map((i) => i.text),
 				[
-					["You told the owner: Mamba has same", "10:01"],
-					["You told the owner: Mamba has value 2", "10:02"],
-					["You told the owner: Mamba has value 3", "10:03"],
+					"You told the owner (again on 2026-10-09): Mamba has separate 51B parameter table",
+					...[2, 3, 4, 5, 6].map((i) => `You told the owner: Mamba has value ${i}`),
 				],
 			);
+			assert.equal(r.items[0]!.when, T0.toISOString(), "the day it was first told");
+			assert.match(formatRecalled(r), /a selection: 3 more found, not all that is stored/);
 		} finally {
 			await ltm.stop();
 		}
+	});
+
+	test("nearly the same words are one claim; another number, a swapped word or a turned meaning never is", () => {
+		const claim = (object: string, negated = 0) => ({ subject: "The table", predicate: "is", object, negated });
+		const base = claim("amenable to offloading on memory-constrained hardware");
+		assert.ok(sameClaim(base, claim("more amenable to offloading on memory-constrained hardware")));
+		assert.ok(!sameClaim(base, claim("not amenable to offloading on memory-constrained hardware")));
+		assert.ok(!sameClaim(base, claim("less amenable to offloading on memory-constrained hardware")));
+		assert.ok(!sameClaim(base, { ...base, negated: 1 }));
+		assert.ok(!sameClaim(claim("21.76 GB at Q8_0"), claim("40.96 GB at Q8_0")));
+		assert.ok(!sameClaim(claim("fast on the first big GPU here"), claim("fast on the first big CPU here")));
+		const layer = (subject: string) => ({ ...claim("a 140 GB matrix"), subject });
+		assert.ok(!sameClaim(layer("Layer A"), layer("Layer B")));
+		assert.ok(sameClaim(layer("the layer"), layer("Layer")));
+		assert.ok(!sameClaim(claim("best case below their worst case"), claim("best case below their best case")));
+		assert.ok(!sameClaim(claim("large"), claim("large and stored in a second file")));
+	});
+
+	test("recalled times are the person's clock; a date worked out by Hindsight stays a date", () => {
+		const item = (when: string) =>
+			formatRecalled({ ltm: true, items: [{ source: "memory", said: null, from: null, when, text: "x" }] });
+		const d = new Date("2026-11-14T16:08:17.051Z");
+		assert.match(item(d.toISOString()), new RegExp(`${String(d.getHours()).padStart(2, "0")}:08\\] x`));
+		assert.match(item("2026-11-14T00:00:00+00:00"), /\[remembered, 2026-11-14\] x/);
+		assert.match(item("2026-11-14"), /\[remembered, 2026-11-14\] x/);
+		assert.doesNotMatch(item(d.toISOString()), /a selection/);
 	});
 });
