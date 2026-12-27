@@ -26,7 +26,7 @@
 
 import { Type } from "typebox";
 import { localDay, startOfDay } from "../local-time.ts";
-import { type Outbox, type Route, viaOf } from "../outbox/outbox.ts";
+import type { Outbox, Route } from "../outbox/outbox.ts";
 import {
 	accountsOf,
 	type Contact,
@@ -38,6 +38,7 @@ import {
 } from "../state/contacts.ts";
 import type { Db } from "../state/db.ts";
 import { insertSentMessage, type SentMessage, sendKey, sentByKey, setSentAction } from "../state/sent.ts";
+import { personAsking } from "./asking.ts";
 import { type IyyeTool, PLAN_STEP_SCOPE, type ToolContext, type Toolkit } from "./broker.ts";
 
 export interface MessagingDeps {
@@ -249,21 +250,10 @@ function requester(db: Db, ctx: ToolContext): Requester | string {
 		return "Not sent: a plan step only looks; it does not write to anyone.";
 	if (ctx.principal === "iyye")
 		return { kind: "iyye", contactId: null, name: "Iyye", scope: ctx.scope, via: "background", eventId: null };
-	if (!ctx.turn) return "Messages can only be sent when someone asks in a conversation.";
-	const via = viaOf(ctx.turn.route);
-	if (ctx.principal === "owner")
-		return {
-			kind: "owner",
-			contactId: OWNER_CONTACT_ID,
-			name: ownerName(db),
-			scope: ctx.scope,
-			via,
-			eventId: ctx.turn.eventId,
-		};
-	const c = getContact(db, ctx.turn.contactId);
-	if (!c || c.trusted !== 1)
-		return "Not sent: only the owner and people the owner trusts can ask Iyye to write to someone.";
-	return { kind: "contact", contactId: c.id, name: c.display_name, scope: ctx.scope, via, eventId: ctx.turn.eventId };
+	return personAsking(db, ctx, {
+		noTurn: "Messages can only be sent when someone asks in a conversation.",
+		notTrusted: "Not sent: only the owner and people the owner trusts can ask Iyye to write to someone.",
+	});
 }
 
 /**
@@ -302,11 +292,4 @@ function telegramRoute(db: Db, person: Contact): Route | null {
 		.get(...ids) as { external_id: string } | undefined;
 	const chatId = Number(row?.external_id);
 	return row && Number.isSafeInteger(chatId) ? { channel: "telegram", chatId } : null;
-}
-
-/** The owner's name from their linked Telegram account, if any. */
-export function ownerName(db: Db): string {
-	const owner = getContact(db, OWNER_CONTACT_ID);
-	const linked = accountsOf(db, OWNER_CONTACT_ID)[0]?.display_name;
-	return linked ?? (owner && owner.display_name !== "Owner" ? owner.display_name : "the owner");
 }

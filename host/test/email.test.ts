@@ -317,6 +317,15 @@ describe("email_send (plan 0.014)", () => {
 			/^Emailed carol@example\.org;/,
 		);
 		assert.equal(state("carol@example.org"), "delivered");
+		// An address the owner stored, written in the message: the record knows whose it is.
+		assert.match(
+			await tool.run(
+				{ to: "bob@example.com", subject: "Hi", text: "Hello" },
+				owner("email bob@example.com a hello"),
+				undefined,
+			),
+			/^Emailed Bob <bob@example\.com>;/,
+		);
 		// Not in the message (from a web page, memory, the model's own guess): refused, nothing sent.
 		assert.match(
 			await tool.run(
@@ -338,7 +347,7 @@ describe("email_send (plan 0.014)", () => {
 			),
 			/not one plain email address/,
 		);
-		assert.equal(smtp.received.length, sent + 1);
+		assert.equal(smtp.received.length, sent + 2);
 	});
 
 	test("one mail per address per request: a retried turn never sends twice", async () => {

@@ -25,8 +25,8 @@
 
 import { Type } from "typebox";
 import { startOfDay } from "../local-time.ts";
-import { type Outbox, viaOf } from "../outbox/outbox.ts";
-import { getContact, OWNER_CONTACT_ID, resolvePerson, scopeFor } from "../state/contacts.ts";
+import type { Outbox } from "../outbox/outbox.ts";
+import { getContact, resolvePerson, scopeFor } from "../state/contacts.ts";
 import type { Db } from "../state/db.ts";
 import {
 	addressesIn,
@@ -38,8 +38,9 @@ import {
 	validAddress,
 } from "../state/emails.ts";
 import { getEvent, messageText } from "../state/events.ts";
+import { type PersonAsking, personAsking } from "./asking.ts";
 import type { IyyeTool, ToolContext, Toolkit } from "./broker.ts";
-import { ownerName, resolveRecipient } from "./messaging.ts";
+import { resolveRecipient } from "./messaging.ts";
 
 export const EMAIL_TOOLKIT = "email";
 export const SUBJECT_MAX = 150;
@@ -52,15 +53,6 @@ export interface EmailDeps {
 	newId?: () => string;
 	maxPerDay?: number;
 	contactMaxPerDay?: number;
-}
-
-interface Asker {
-	kind: "owner" | "contact";
-	contactId: string;
-	name: string;
-	scope: string;
-	via: string;
-	eventId: string | null;
 }
 
 export function emailToolkit(deps: EmailDeps): Toolkit {
@@ -172,22 +164,12 @@ export function emailToolkit(deps: EmailDeps): Toolkit {
 }
 
 /** Who is asking: the owner, or a contact the owner trusts right now; never Iyye's own work. */
-function asker(db: Db, ctx: ToolContext): Asker | string {
+function asker(db: Db, ctx: ToolContext): PersonAsking | string {
 	if (ctx.principal === "iyye") return "Not sent: Iyye does not send email on its own.";
-	if (!ctx.turn) return "Email can only be sent when someone asks in a conversation.";
-	const via = viaOf(ctx.turn.route);
-	if (ctx.principal === "owner")
-		return {
-			kind: "owner",
-			contactId: OWNER_CONTACT_ID,
-			name: ownerName(db),
-			scope: ctx.scope,
-			via,
-			eventId: ctx.turn.eventId,
-		};
-	const c = getContact(db, ctx.turn.contactId);
-	if (!c || c.trusted !== 1) return "Not sent: only the owner and people the owner trusts can ask Iyye to send email.";
-	return { kind: "contact", contactId: c.id, name: c.display_name, scope: ctx.scope, via, eventId: ctx.turn.eventId };
+	return personAsking(db, ctx, {
+		noTurn: "Email can only be sent when someone asks in a conversation.",
+		notTrusted: "Not sent: only the owner and people the owner trusts can ask Iyye to send email.",
+	});
 }
 
 interface Recipient {
@@ -202,7 +184,7 @@ interface Recipient {
  * An address only from the asking message itself, or a person's stored address. Never both in one: an
  * address written in the message is that address, whoever Iyye thinks it belongs to.
  */
-function recipient(db: Db, to: string, who: Asker): Recipient | string {
+function recipient(db: Db, to: string, who: PersonAsking): Recipient | string {
 	if (to.includes("@")) {
 		if (!validAddress(to)) return `Not sent: ${JSON.stringify(to.slice(0, 100))} is not one plain email address.`;
 		const event = who.eventId ? getEvent(db, who.eventId) : undefined;
