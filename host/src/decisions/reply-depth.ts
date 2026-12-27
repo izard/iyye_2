@@ -31,15 +31,12 @@
  *   cannot be judged.
  */
 
-import type { DeviceSlot } from "../kernel/device.ts";
-import type { Logger } from "../log.ts";
 import { mentionsAny } from "../memory/mentions.ts";
-import type { Db } from "../state/db.ts";
 import { thinkingCalls } from "../tools/thinking.ts";
-import type { DecisionClient, NoulQuestion, Role } from "./client.ts";
-import { IdleLoop } from "./idle.ts";
+import type { NoulQuestion, Role } from "./client.ts";
 import { THINKING_NEED } from "./thinking-need.ts";
 import type { TurnInfo } from "./toolkit-selection.ts";
+import { TurnShadow, type TurnShadowDeps } from "./turn-queue.ts";
 
 export const REPLY_DEPTH: Role = {
 	name: "reply_depth",
@@ -88,98 +85,32 @@ interface Item {
 	turn: TurnInfo | null;
 }
 
-export class ReplyDepthShadow {
-	private readonly d: {
-		db: Db;
-		client: DecisionClient;
-		device: DeviceSlot;
-		chatPending: () => boolean;
-		ready: () => boolean;
-		forgotten: () => readonly string[];
-		log: Logger;
-		maxQueue: number;
-		pollMs: number;
-	};
-	private readonly queue: TurnInfo[] = [];
-	private readonly loop: IdleLoop;
+export class ReplyDepthShadow extends TurnShadow<Item> {
+	/** Names of forgotten people: an earlier message naming one is not asked. */
+	private readonly forgotten: () => readonly string[];
 	/** No earlier message is left (every later turn comes through `observe`). */
 	private caughtUp = false;
 	private stopping = false;
 
-	constructor(deps: {
-		db: Db;
-		client: DecisionClient;
-		device: DeviceSlot;
-		chatPending: () => boolean;
-		/** The decision service is up: until then everything waits. */
-		ready?: () => boolean;
-		/** Names of forgotten people: an earlier message naming one is not asked. */
-		forgotten?: () => readonly string[];
-		log: Logger;
-		maxQueue?: number;
-		pollMs?: number;
-	}) {
-		this.d = { maxQueue: 50, pollMs: 2000, ready: () => true, forgotten: () => [], ...deps };
-		this.loop = new IdleLoop({ pollMs: this.d.pollMs, drain: () => this.drainOnce() });
-	}
-
-	/** Called after every person's turn; returns nothing on purpose (shadow). */
-	observe(turn: TurnInfo): void {
-		if (!turn.ok || !turn.text.trim()) return;
-		this.queue.push(turn);
-		if (this.queue.length > this.d.maxQueue) {
-			this.queue.shift();
-			this.d.log.warn("decisions: reply-depth queue full; dropped the oldest turn");
-		}
-		this.loop.wake();
-	}
-
-	/** `/forget`: queued turns of these scopes are never asked. */
-	forgetScopes(scopes: readonly string[]): void {
-		for (let i = this.queue.length - 1; i >= 0; i--) {
-			if (scopes.includes(this.queue[i]!.scope)) this.queue.splice(i, 1);
-		}
-	}
-
-	get pending(): number {
-		return this.queue.length;
-	}
-
-	start(): void {
-		this.loop.start();
+	constructor(deps: TurnShadowDeps & { forgotten?: () => readonly string[] }) {
+		super(REPLY_DEPTH, deps);
+		this.forgotten = deps.forgotten ?? (() => []);
 	}
 
 	stop(): Promise<void> {
 		this.stopping = true;
-		return this.loop.stop();
+		return super.stop();
 	}
 
-	/** Ask what can be asked now; returns how many messages were decided (exposed for tests). */
-	async drainOnce(): Promise<number> {
-		let done = 0;
-		while (!this.stopping && (this.queue.length > 0 || !this.caughtUp)) {
-			if (!this.d.ready() || this.d.chatPending()) break; // chat first; try again later
-			const release = this.d.device.tryAcquire("decision:reply_depth");
-			if (!release) break;
-			try {
-				const item = this.next();
-				if (!item) {
-					this.caughtUp = true;
-					break;
-				}
-				await this.decide(item);
-				done++;
-			} catch (err) {
-				this.d.log.warn("decisions: reply depth failed", { error: (err as Error).message });
-				break; // an earlier message would come up again at once: wait for the next poll
-			} finally {
-				release();
-			}
-		}
-		return done;
+	protected more(): boolean {
+		return !this.stopping && (super.more() || !this.caughtUp);
 	}
 
-	private next(): Item | null {
+	protected wants(turn: TurnInfo): boolean {
+		return turn.text.trim() !== "";
+	}
+
+	protected next(): Item | null {
 		const turn = this.queue.shift();
 		if (turn) return { scope: turn.scope, subjectRef: `turn@${turn.startedAt}`, text: turn.text, turn };
 		// Whatever the answer was, a row means the message was asked: nothing is asked twice.
@@ -191,17 +122,18 @@ export class ReplyDepthShadow {
 				 ORDER BY created_at DESC, rowid DESC`,
 			)
 			.all(THINKING_NEED.name, REPLY_DEPTH.name) as { scope: string; subject_ref: string; state_json: string }[];
-		const names = this.d.forgotten();
+		const names = this.forgotten();
 		for (const r of rows) {
 			if (names.length && mentionsAny(r.state_json, names)) continue;
 			const text = (JSON.parse(r.state_json) as { message?: unknown }).message;
 			if (typeof text === "string" && text.trim())
 				return { scope: r.scope, subjectRef: r.subject_ref, text, turn: null };
 		}
+		this.caughtUp = true;
 		return null;
 	}
 
-	private async decide({ scope, subjectRef, text, turn }: Item): Promise<void> {
+	protected async decide({ scope, subjectRef, text, turn }: Item): Promise<void> {
 		const decision = await this.d.client.ask(REPLY_DEPTH, {
 			scope,
 			subjectRef,

@@ -40,13 +40,10 @@
  *   with five instead?" cannot be judged.
  */
 
-import type { DeviceSlot } from "../kernel/device.ts";
-import type { Logger } from "../log.ts";
-import type { Db } from "../state/db.ts";
 import { THINKING_TOOLKIT, thinkingCalls } from "../tools/thinking.ts";
-import type { DecisionClient, NoulQuestion, Role } from "./client.ts";
-import { IdleLoop } from "./idle.ts";
+import type { NoulQuestion, Role } from "./client.ts";
 import type { TurnInfo } from "./toolkit-selection.ts";
+import { TurnShadow, type TurnShadowDeps } from "./turn-queue.ts";
 
 export const THINKING_NEED: Role = {
 	name: "thinking_need",
@@ -82,87 +79,21 @@ export interface ThinkingNeedOutcome {
 	away: boolean;
 }
 
-export class ThinkingNeedShadow {
-	private readonly d: {
-		db: Db;
-		client: DecisionClient;
-		device: DeviceSlot;
-		chatPending: () => boolean;
-		ready: () => boolean;
-		log: Logger;
-		maxQueue: number;
-		pollMs: number;
-	};
-	private readonly queue: TurnInfo[] = [];
-	private readonly loop: IdleLoop;
-
-	constructor(deps: {
-		db: Db;
-		client: DecisionClient;
-		device: DeviceSlot;
-		chatPending: () => boolean;
-		/** The decision service is up: until then a turn waits in the queue, since an ask would be journaled as skipped. */
-		ready?: () => boolean;
-		log: Logger;
-		maxQueue?: number;
-		pollMs?: number;
-	}) {
-		this.d = { maxQueue: 50, pollMs: 2000, ready: () => true, ...deps };
-		this.loop = new IdleLoop({ pollMs: this.d.pollMs, drain: () => this.drainOnce() });
+export class ThinkingNeedShadow extends TurnShadow {
+	constructor(deps: TurnShadowDeps) {
+		super(THINKING_NEED, deps);
 	}
 
-	/** Called after every turn; returns nothing on purpose (shadow). Only turns that had the tool on offer count. */
-	observe(turn: TurnInfo): void {
-		if (!turn.ok || !turn.text.trim() || !turn.toolkits.some((k) => k.name === THINKING_TOOLKIT)) return;
-		this.queue.push(turn);
-		if (this.queue.length > this.d.maxQueue) {
-			this.queue.shift();
-			this.d.log.warn("decisions: thinking-need queue full; dropped the oldest turn");
-		}
-		this.loop.wake();
+	/** Only turns that had the tool on offer count. */
+	protected wants(turn: TurnInfo): boolean {
+		return turn.text.trim() !== "" && turn.toolkits.some((k) => k.name === THINKING_TOOLKIT);
 	}
 
-	/** `/forget` (plan 0.002 L6): queued turns of these scopes are never asked. */
-	forgetScopes(scopes: readonly string[]): void {
-		for (let i = this.queue.length - 1; i >= 0; i--) {
-			if (scopes.includes(this.queue[i]!.scope)) this.queue.splice(i, 1);
-		}
+	protected next(): TurnInfo | null {
+		return this.queue.shift() ?? null;
 	}
 
-	get pending(): number {
-		return this.queue.length;
-	}
-
-	start(): void {
-		this.loop.start();
-	}
-
-	stop(): Promise<void> {
-		return this.loop.stop();
-	}
-
-	/** Ask what can be asked now; returns how many turns were decided (exposed for tests). */
-	async drainOnce(): Promise<number> {
-		let done = 0;
-		while (this.queue.length > 0) {
-			if (!this.d.ready()) break;
-			if (this.d.chatPending()) break; // chat first; try again later
-			const release = this.d.device.tryAcquire("decision:thinking_need");
-			if (!release) break;
-			const turn = this.queue.shift()!;
-			try {
-				await this.decide(turn);
-				done++;
-			} catch (err) {
-				this.d.log.warn("decisions: thinking need failed", { error: (err as Error).message });
-			} finally {
-				release();
-			}
-		}
-		return done;
-	}
-
-	private async decide(turn: TurnInfo): Promise<void> {
+	protected async decide(turn: TurnInfo): Promise<void> {
 		const decision = await this.d.client.ask(THINKING_NEED, {
 			scope: turn.scope,
 			subjectRef: `turn@${turn.startedAt}`,

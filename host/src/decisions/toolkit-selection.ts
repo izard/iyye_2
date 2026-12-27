@@ -21,12 +21,11 @@
  *   takes the shared device slot like memory work, and never waits in line.
  */
 
-import type { DeviceSlot } from "../kernel/device.ts";
 import type { Logger } from "../log.ts";
 import type { Db } from "../state/db.ts";
 import type { ToolkitSummary } from "../tools/broker.ts";
 import type { DecisionClient, NoulQuestion, Role } from "./client.ts";
-import { IdleLoop } from "./idle.ts";
+import { TurnShadow, type TurnShadowDeps } from "./turn-queue.ts";
 
 export const CORE_TOOLKIT = "core";
 
@@ -104,83 +103,20 @@ export function selectionQuestions(toolkits: readonly ToolkitSummary[]): NoulQue
 		}));
 }
 
-export class ToolkitSelectionShadow {
-	private readonly d: {
-		db: Db;
-		client: DecisionClient;
-		device: DeviceSlot;
-		chatPending: () => boolean;
-		log: Logger;
-		maxQueue: number;
-		pollMs: number;
-	};
-	private readonly queue: TurnInfo[] = [];
-	private readonly loop: IdleLoop;
-
-	constructor(deps: {
-		db: Db;
-		client: DecisionClient;
-		device: DeviceSlot;
-		chatPending: () => boolean;
-		log: Logger;
-		maxQueue?: number;
-		pollMs?: number;
-	}) {
-		this.d = { maxQueue: 50, pollMs: 2000, ...deps };
-		this.loop = new IdleLoop({ pollMs: this.d.pollMs, drain: () => this.drainOnce() });
+export class ToolkitSelectionShadow extends TurnShadow {
+	constructor(deps: TurnShadowDeps) {
+		super(TOOLKIT_SELECTION, deps);
 	}
 
-	/** Called after every turn; returns nothing on purpose (shadow). */
-	observe(turn: TurnInfo): void {
-		if (!turn.ok || selectionQuestions(turn.toolkits).length === 0) return;
-		this.queue.push(turn);
-		if (this.queue.length > this.d.maxQueue) {
-			this.queue.shift();
-			this.d.log.warn("decisions: toolkit-selection queue full; dropped the oldest turn");
-		}
-		this.loop.wake();
+	protected wants(turn: TurnInfo): boolean {
+		return selectionQuestions(turn.toolkits).length > 0;
 	}
 
-	/** `/forget` (plan 0.002 L6): queued turns of these scopes are never decided. */
-	forgetScopes(scopes: readonly string[]): void {
-		for (let i = this.queue.length - 1; i >= 0; i--) {
-			if (scopes.includes(this.queue[i]!.scope)) this.queue.splice(i, 1);
-		}
+	protected next(): TurnInfo | null {
+		return this.queue.shift() ?? null;
 	}
 
-	get pending(): number {
-		return this.queue.length;
-	}
-
-	start(): void {
-		this.loop.start();
-	}
-
-	stop(): Promise<void> {
-		return this.loop.stop();
-	}
-
-	/** Process what can run now; returns how many turns were decided (exposed for tests). */
-	async drainOnce(): Promise<number> {
-		let done = 0;
-		while (this.queue.length > 0) {
-			if (this.d.chatPending()) break; // chat first; try again later
-			const release = this.d.device.tryAcquire("decision:toolkit_selection");
-			if (!release) break;
-			const turn = this.queue.shift()!;
-			try {
-				await this.decide(turn);
-				done++;
-			} catch (err) {
-				this.d.log.warn("decisions: toolkit selection failed", { error: (err as Error).message });
-			} finally {
-				release();
-			}
-		}
-		return done;
-	}
-
-	private async decide(turn: TurnInfo): Promise<void> {
+	protected async decide(turn: TurnInfo): Promise<void> {
 		const questions = selectionQuestions(turn.toolkits);
 		const decision = await this.d.client.ask(TOOLKIT_SELECTION, {
 			scope: turn.scope,
