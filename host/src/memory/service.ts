@@ -19,10 +19,10 @@
  *   Hindsight, so it must be stopped explicitly (spike finding).
  */
 
-import { randomBytes } from "node:crypto";
-import { chmodSync, existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import type { Logger } from "../log.ts";
+import { adoptOrStart, ownSecret, ServiceLoop } from "../process/service-loop.ts";
 import { SupervisedProcess } from "../process/supervised.ts";
 import { DB_NAME, PostgresCluster } from "./postgres.ts";
 
@@ -100,10 +100,7 @@ export class MemoryService {
 	};
 	private readonly db: MemoryDatabase;
 	private readonly hindsight: SupervisedProcess;
-	private current: MemoryStatus = { state: "stopped", detail: "not started" };
-	private running = false;
-	private loop: Promise<void> = Promise.resolve();
-	private wake: (() => void) | null = null;
+	private readonly watch: ServiceLoop<MemoryState>;
 
 	constructor(opts: MemoryServiceOptions) {
 		this.o = {
@@ -138,10 +135,22 @@ export class MemoryService {
 			stopGraceMs: 20_000,
 			log: opts.log,
 		});
+		this.watch = new ServiceLoop({
+			name: "memory",
+			log: opts.log,
+			stateDir: opts.stateDir,
+			healthIntervalMs: this.o.healthIntervalMs,
+			restartBackoffMs: this.o.restartBackoffMs,
+			healthy: () => this.healthy(),
+			bringUp: () => this.bringUp(),
+			starting: () => "starting PostgreSQL and Hindsight",
+			upDetail: () => `Hindsight on 127.0.0.1:${this.o.hindsightPort}`,
+			onUp: () => this.recordVersion(),
+		});
 	}
 
 	get status(): MemoryStatus {
-		return this.current;
+		return this.watch.status;
 	}
 
 	/** Hindsight's and PostgreSQL's processes, for the self model's memory by role (plan 0.018 W1). */
@@ -155,22 +164,12 @@ export class MemoryService {
 
 	/** The key every Hindsight request needs (0600 file, created once). Only the host holds it. */
 	apiKey(): string {
-		return this.secret("hindsight_api_key");
+		return ownSecret(this.o.stateDir, "hindsight_api_key");
 	}
 
 	/** The key Hindsight sends to the host's memory pass-through (0600 file, created once). */
 	passthroughKey(): string {
-		return this.secret("passthrough_key");
-	}
-
-	private secret(name: string): string {
-		const file = join(this.o.stateDir, "secrets", name);
-		if (!existsSync(file)) {
-			mkdirSync(join(this.o.stateDir, "secrets"), { recursive: true, mode: 0o700 });
-			writeFileSync(file, randomBytes(32).toString("hex"), { mode: 0o600 });
-		}
-		chmodSync(file, 0o600);
-		return readFileSync(file, "utf8").trim();
+		return ownSecret(this.o.stateDir, "passthrough_key");
 	}
 
 	/** The model cache Hindsight reads (offline) and the provisioning script fills. */
@@ -218,20 +217,20 @@ export class MemoryService {
 
 	/** Start in the background; returns at once. Check `status` for progress. */
 	start(): void {
-		if (this.running) return;
+		if (this.watch.running) return;
 		if (!this.o.enabled) {
-			this.set("disabled", "IYYE2_MEMORY_ENABLED=0");
+			this.watch.set("disabled", "IYYE2_MEMORY_ENABLED=0");
 			return;
 		}
 		if (!existsSync(this.o.hindsightCommand[0]!) || !this.db.installed()) {
-			this.set(
+			this.watch.set(
 				"not installed",
 				`missing ${existsSync(this.o.hindsightCommand[0]!) ? "memory/pg (PostgreSQL)" : "memory/.venv (Hindsight)"}`,
 			);
 			return;
 		}
 		if (!this.provisioned()) {
-			this.set("needs provisioning", "run: cd host && node scripts/provision-memory.ts");
+			this.watch.set("needs provisioning", "run: cd host && node scripts/provision-memory.ts");
 			return;
 		}
 		// Hindsight's migrations only go forward, and an older Hindsight starts on a newer database without a
@@ -239,36 +238,26 @@ export class MemoryService {
 		const last = this.lastVersion();
 		const installed = this.o.hindsightVersion;
 		if (last && installed && compareVersions(installed, last) < 0) {
-			this.set(
+			this.watch.set(
 				"failed",
 				`${this.o.installDir} has Hindsight ${installed}, but the memory database was last run by ${last}: ` +
 					"set IYYE2_MEMORY_DIR to that install (memory/UPGRADE-1.2.0.md)",
 			);
 			return;
 		}
-		this.running = true;
-		mkdirSync(this.o.stateDir, { recursive: true, mode: 0o700 });
-		this.loop = this.supervise();
+		this.watch.start();
 	}
 
 	/** Stop Hindsight, then PostgreSQL. */
 	async stop(): Promise<void> {
-		this.running = false;
-		this.wake?.();
-		await this.loop;
+		await this.watch.halt();
 		await this.hindsight.stop();
 		try {
 			await this.db.stop();
 		} catch (err) {
 			this.o.log.error("memory: stopping PostgreSQL failed", { error: (err as Error).message });
 		}
-		if (
-			this.current.state !== "disabled" &&
-			this.current.state !== "not installed" &&
-			this.current.state !== "needs provisioning"
-		) {
-			this.set("stopped", "stopped");
-		}
+		this.watch.stopped();
 	}
 
 	/** The exact environment Hindsight runs with (exposed for tests). */
@@ -342,38 +331,14 @@ export class MemoryService {
 		writeFileSync(this.versionFile, `${v}\n`, { mode: 0o600 });
 	}
 
-	private async supervise(): Promise<void> {
-		let failures = 0;
-		while (this.running) {
-			try {
-				if (!(await this.healthy())) {
-					this.set("starting", failures === 0 ? "starting PostgreSQL and Hindsight" : "restarting");
-					await this.bringUp();
-				}
-				failures = 0;
-				this.set("up", `Hindsight on 127.0.0.1:${this.o.hindsightPort}`);
-				this.recordVersion();
-				await this.pause(this.o.healthIntervalMs);
-			} catch (err) {
-				if (!this.running) break;
-				failures++;
-				const backoff = this.o.restartBackoffMs[Math.min(failures - 1, this.o.restartBackoffMs.length - 1)]!;
-				this.set("retrying", `${(err as Error).message}; retrying in ${Math.round(backoff / 1000)} s`);
-				await this.pause(backoff);
-			}
-		}
-	}
-
 	private async bringUp(): Promise<void> {
 		await this.db.start();
-		if (this.hindsight.isAlive() || this.hindsight.tryAdopt()) {
-			// Adopted after a host crash: trust it only if it answers with our key.
-			if (await this.authenticatedOk()) return;
-			this.o.log.warn("memory: running Hindsight did not accept our key; restarting it");
-			await this.hindsight.stop();
-		}
-		await this.hindsight.start();
-		if (!(await this.authenticatedOk())) throw new Error("Hindsight started but rejected our API key");
+		// Ours: it answers with our key.
+		await adoptOrStart(this.hindsight, () => this.authenticatedOk(), {
+			log: this.o.log,
+			notOurs: "memory: running Hindsight did not accept our key; restarting it",
+			rejected: "Hindsight started but rejected our API key",
+		});
 	}
 
 	private async healthy(): Promise<boolean> {
@@ -392,27 +357,6 @@ export class MemoryService {
 		} catch {
 			return false;
 		}
-	}
-
-	private pause(ms: number): Promise<void> {
-		return new Promise<void>((resolve) => {
-			const done = () => {
-				clearTimeout(timer);
-				this.wake = null;
-				resolve();
-			};
-			const timer = setTimeout(done, ms);
-			timer.unref();
-			this.wake = done;
-		});
-	}
-
-	private set(state: MemoryState, detail: string): void {
-		if (this.current.state !== state || this.current.detail !== detail) {
-			const level = state === "failed" || state === "retrying" ? "warn" : "info";
-			this.o.log[level](`memory: ${state}`, { detail });
-		}
-		this.current = { state, detail };
 	}
 }
 

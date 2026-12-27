@@ -19,10 +19,10 @@
  *   local addresses). Only `web_search` queries it, through a URL the host builds.
  */
 
-import { randomBytes } from "node:crypto";
-import { chmodSync, existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import type { Logger } from "../log.ts";
+import { adoptOrStart, ownSecret, ServiceLoop } from "../process/service-loop.ts";
 import { SupervisedProcess } from "../process/supervised.ts";
 
 export type SearxngState = "disabled" | "not installed" | "starting" | "up" | "retrying" | "stopped";
@@ -58,10 +58,7 @@ export interface SearchHit {
 export class SearxngService {
 	private readonly o: Required<Omit<SearxngOptions, "command">> & { command: string[] };
 	private readonly proc: SupervisedProcess;
-	private current: SearxngStatus = { state: "stopped", detail: "not started" };
-	private running = false;
-	private loop: Promise<void> = Promise.resolve();
-	private wake: (() => void) | null = null;
+	private readonly watch: ServiceLoop<SearxngState>;
 
 	constructor(opts: SearxngOptions) {
 		this.o = {
@@ -94,10 +91,21 @@ export class SearxngService {
 			stopGraceMs: 10_000,
 			log: opts.log,
 		});
+		this.watch = new ServiceLoop({
+			name: "web",
+			log: opts.log,
+			stateDir: opts.stateDir,
+			healthIntervalMs: this.o.healthIntervalMs,
+			restartBackoffMs: this.o.restartBackoffMs,
+			healthy: () => this.healthy(),
+			bringUp: () => this.bringUp(),
+			starting: () => "starting SearXNG",
+			upDetail: () => `SearXNG on 127.0.0.1:${this.o.port} (${this.o.engines.join(", ")})`,
+		});
 	}
 
 	get status(): SearxngStatus {
-		return this.current;
+		return this.watch.status;
 	}
 
 	/** The service's process, for the self model's memory by role (plan 0.018 W1). */
@@ -110,38 +118,34 @@ export class SearxngService {
 	}
 
 	get up(): boolean {
-		return this.current.state === "up";
+		return this.watch.status.state === "up";
 	}
 
 	start(): void {
-		if (this.running) return;
+		if (this.watch.running) return;
 		if (!this.o.enabled) {
-			this.set("disabled", "IYYE2_WEB_ENABLED=0");
+			this.watch.set("disabled", "IYYE2_WEB_ENABLED=0");
 			return;
 		}
 		if (!existsSync(this.o.command[0]!) || !existsSync(join(this.o.installDir, "searxng", "searx"))) {
-			this.set(
+			this.watch.set(
 				"not installed",
 				`missing ${join(this.o.installDir, ".venv")} or ${join(this.o.installDir, "searxng")}`,
 			);
 			return;
 		}
-		this.running = true;
-		mkdirSync(this.o.stateDir, { recursive: true, mode: 0o700 });
-		this.loop = this.supervise();
+		this.watch.start();
 	}
 
 	async stop(): Promise<void> {
-		this.running = false;
-		this.wake?.();
-		await this.loop;
+		await this.watch.halt();
 		await this.proc.stop();
-		if (this.current.state !== "disabled" && this.current.state !== "not installed") this.set("stopped", "stopped");
+		this.watch.stopped();
 	}
 
 	/** Search; throws when SearXNG is not up or answers badly. The URL is built here, never by a model. */
 	async search(query: string, opts: { language?: string; timeoutMs?: number } = {}): Promise<SearchHit[]> {
-		if (!this.up) throw new Error(`SearXNG is ${this.current.state}`);
+		if (!this.up) throw new Error(`SearXNG is ${this.watch.status.state}`);
 		const params = new URLSearchParams({ q: query, format: "json", safesearch: "1" });
 		if (opts.language) params.set("language", opts.language);
 		const res = await fetch(`${this.baseUrl}/search?${params}`, {
@@ -206,44 +210,16 @@ export class SearxngService {
 	// ---------------------------------------------------------------- internals
 
 	private secret(): string {
-		const file = join(this.o.stateDir, "secrets", "searxng_secret");
-		if (!existsSync(file)) {
-			mkdirSync(join(this.o.stateDir, "secrets"), { recursive: true, mode: 0o700 });
-			writeFileSync(file, randomBytes(32).toString("hex"), { mode: 0o600 });
-		}
-		return readFileSync(file, "utf8").trim();
+		return ownSecret(this.o.stateDir, "searxng_secret");
 	}
 
-	private async supervise(): Promise<void> {
-		let failures = 0;
-		while (this.running) {
-			try {
-				if (!(await this.healthy())) {
-					this.set("starting", failures === 0 ? "starting SearXNG" : "restarting");
-					await this.bringUp();
-				}
-				failures = 0;
-				this.set("up", `SearXNG on 127.0.0.1:${this.o.port} (${this.o.engines.join(", ")})`);
-				await this.pause(this.o.healthIntervalMs);
-			} catch (err) {
-				if (!this.running) break;
-				failures++;
-				const backoff = this.o.restartBackoffMs[Math.min(failures - 1, this.o.restartBackoffMs.length - 1)]!;
-				this.set("retrying", `${(err as Error).message}; retrying in ${Math.round(backoff / 1000)} s`);
-				await this.pause(backoff);
-			}
-		}
-	}
-
-	private async bringUp(): Promise<void> {
-		if (this.proc.isAlive() || this.proc.tryAdopt()) {
-			// Adopted after a host crash: keep it only if it is ours (instance name) and healthy.
-			if (await this.healthy()) return;
-			this.o.log.warn("web: running SearXNG is not Iyye's; restarting it");
-			await this.proc.stop();
-		}
-		await this.proc.start();
-		if (!(await this.healthy())) throw new Error("SearXNG started but is not Iyye's instance");
+	private bringUp(): Promise<void> {
+		// Ours: the instance name, and healthy.
+		return adoptOrStart(this.proc, () => this.healthy(), {
+			log: this.o.log,
+			notOurs: "web: running SearXNG is not Iyye's; restarting it",
+			rejected: "SearXNG started but is not Iyye's instance",
+		});
 	}
 
 	private async healthy(): Promise<boolean> {
@@ -259,25 +235,5 @@ export class SearxngService {
 		} catch {
 			return false;
 		}
-	}
-
-	private pause(ms: number): Promise<void> {
-		return new Promise<void>((resolve) => {
-			const done = () => {
-				clearTimeout(timer);
-				this.wake = null;
-				resolve();
-			};
-			const timer = setTimeout(done, ms);
-			timer.unref();
-			this.wake = done;
-		});
-	}
-
-	private set(state: SearxngState, detail: string): void {
-		if (this.current.state !== state || this.current.detail !== detail) {
-			this.o.log[state === "retrying" ? "warn" : "info"](`web: ${state}`, { detail });
-		}
-		this.current = { state, detail };
 	}
 }

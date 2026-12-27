@@ -19,10 +19,10 @@
  *   what Iyye does.
  */
 
-import { randomBytes } from "node:crypto";
-import { chmodSync, existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import type { Logger } from "../log.ts";
+import { adoptOrStart, ownSecret, ServiceLoop } from "../process/service-loop.ts";
 import { SupervisedProcess } from "../process/supervised.ts";
 
 export type DecisionState =
@@ -78,10 +78,7 @@ export interface DecisionServiceOptions {
 export class DecisionService {
 	private readonly o: Required<Omit<DecisionServiceOptions, "command">> & { command: string[] };
 	private readonly kev: SupervisedProcess;
-	private current: DecisionStatus = { state: "stopped", detail: "not started" };
-	private running = false;
-	private loop: Promise<void> = Promise.resolve();
-	private wake: (() => void) | null = null;
+	private readonly watch: ServiceLoop<DecisionState>;
 	private info: CheckpointInfo | null = null;
 
 	constructor(opts: DecisionServiceOptions) {
@@ -110,10 +107,21 @@ export class DecisionService {
 			stopGraceMs: 10_000,
 			log: opts.log,
 		});
+		this.watch = new ServiceLoop({
+			name: "decisions",
+			log: opts.log,
+			stateDir: opts.stateDir,
+			healthIntervalMs: this.o.healthIntervalMs,
+			restartBackoffMs: this.o.restartBackoffMs,
+			healthy: () => this.healthy(),
+			bringUp: () => this.bringUp(),
+			starting: () => `loading ${this.o.model}`,
+			upDetail: () => `${this.info?.run ?? this.o.model} on 127.0.0.1:${this.o.port} (${this.info?.backend ?? "?"})`,
+		});
 	}
 
 	get status(): DecisionStatus {
-		return this.current;
+		return this.watch.status;
 	}
 
 	/** The service's process, for the self model's memory by role (plan 0.018 W1). */
@@ -127,7 +135,7 @@ export class DecisionService {
 
 	/** The checkpoint Kev reported at the last health check; null until it is up. */
 	get checkpoint(): CheckpointInfo | null {
-		return this.current.state === "up" ? this.info : null;
+		return this.watch.status.state === "up" ? this.info : null;
 	}
 
 	get modelCacheDir(): string {
@@ -136,13 +144,7 @@ export class DecisionService {
 
 	/** The key every `/v1` request needs (0600 file, created once). Only the host holds it. */
 	apiKey(): string {
-		const file = join(this.o.stateDir, "secrets", "kev_api_key");
-		if (!existsSync(file)) {
-			mkdirSync(join(this.o.stateDir, "secrets"), { recursive: true, mode: 0o700 });
-			writeFileSync(file, randomBytes(32).toString("hex"), { mode: 0o600 });
-		}
-		chmodSync(file, 0o600);
-		return readFileSync(file, "utf8").trim();
+		return ownSecret(this.o.stateDir, "kev_api_key");
 	}
 
 	/**
@@ -164,36 +166,26 @@ export class DecisionService {
 	}
 
 	start(): void {
-		if (this.running) return;
+		if (this.watch.running) return;
 		if (!this.o.enabled) {
-			this.set("disabled", "IYYE2_DECISIONS_ENABLED=0");
+			this.watch.set("disabled", "IYYE2_DECISIONS_ENABLED=0");
 			return;
 		}
 		if (!existsSync(this.o.command[0]!)) {
-			this.set("not installed", `missing ${this.o.command[0]}`);
+			this.watch.set("not installed", `missing ${this.o.command[0]}`);
 			return;
 		}
 		if (!this.provisioned()) {
-			this.set("needs provisioning", "run: cd host && node scripts/provision-decisions.ts");
+			this.watch.set("needs provisioning", "run: cd host && node scripts/provision-decisions.ts");
 			return;
 		}
-		this.running = true;
-		mkdirSync(this.o.stateDir, { recursive: true, mode: 0o700 });
-		this.loop = this.supervise();
+		this.watch.start();
 	}
 
 	async stop(): Promise<void> {
-		this.running = false;
-		this.wake?.();
-		await this.loop;
+		await this.watch.halt();
 		await this.kev.stop();
-		if (
-			this.current.state !== "disabled" &&
-			this.current.state !== "not installed" &&
-			this.current.state !== "needs provisioning"
-		) {
-			this.set("stopped", "stopped");
-		}
+		this.watch.stopped();
 	}
 
 	/** The exact environment Kev runs with (exposed for tests). */
@@ -213,39 +205,13 @@ export class DecisionService {
 
 	// ---------------------------------------------------------------- internals
 
-	private async supervise(): Promise<void> {
-		let failures = 0;
-		while (this.running) {
-			try {
-				if (!(await this.healthy())) {
-					this.set("starting", failures === 0 ? `loading ${this.o.model}` : "restarting");
-					await this.bringUp();
-				}
-				failures = 0;
-				this.set(
-					"up",
-					`${this.info?.run ?? this.o.model} on 127.0.0.1:${this.o.port} (${this.info?.backend ?? "?"})`,
-				);
-				await this.pause(this.o.healthIntervalMs);
-			} catch (err) {
-				if (!this.running) break;
-				failures++;
-				const backoff = this.o.restartBackoffMs[Math.min(failures - 1, this.o.restartBackoffMs.length - 1)]!;
-				this.set("retrying", `${(err as Error).message}; retrying in ${Math.round(backoff / 1000)} s`);
-				await this.pause(backoff);
-			}
-		}
-	}
-
-	private async bringUp(): Promise<void> {
-		if (this.kev.isAlive() || this.kev.tryAdopt()) {
-			// Adopted after a host crash: trust it only if it accepts our key and serves the pinned checkpoint.
-			if (await this.healthy()) return;
-			this.o.log.warn("decisions: running Kev did not answer with our key and checkpoint; restarting it");
-			await this.kev.stop();
-		}
-		await this.kev.start();
-		if (!(await this.healthy())) throw new Error("Kev started but did not serve the pinned checkpoint with our key");
+	private bringUp(): Promise<void> {
+		// Ours: it accepts our key and serves the pinned checkpoint.
+		return adoptOrStart(this.kev, () => this.healthy(), {
+			log: this.o.log,
+			notOurs: "decisions: running Kev did not answer with our key and checkpoint; restarting it",
+			rejected: "Kev started but did not serve the pinned checkpoint with our key",
+		});
 	}
 
 	private async healthy(): Promise<boolean> {
@@ -274,25 +240,5 @@ export class DecisionService {
 		} catch {
 			return false;
 		}
-	}
-
-	private pause(ms: number): Promise<void> {
-		return new Promise<void>((resolve) => {
-			const done = () => {
-				clearTimeout(timer);
-				this.wake = null;
-				resolve();
-			};
-			const timer = setTimeout(done, ms);
-			timer.unref();
-			this.wake = done;
-		});
-	}
-
-	private set(state: DecisionState, detail: string): void {
-		if (this.current.state !== state || this.current.detail !== detail) {
-			this.o.log[state === "retrying" ? "warn" : "info"](`decisions: ${state}`, { detail });
-		}
-		this.current = { state, detail };
 	}
 }
