@@ -171,6 +171,8 @@ export interface Config {
 	 * gemma-4-26B; "0" turns it off) and looks per conversation a day (IYYE2_VISION_DAILY_MAX).
 	 */
 	vision: { model: string | null; dailyMax: number };
+	/** PDFs in `web_fetch` (plan 0.004 §12): for people; in Iyye's own work only with `background`. Scanned pages read a day per conversation. */
+	pdf: { on: boolean; background: boolean; scanDailyMax: number };
 	telegramAllowedUserIds: Set<number>;
 	memory: {
 		enabled: boolean;
@@ -476,6 +478,11 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
 		vision: {
 			model: env.IYYE2_VISION_MODEL === "0" ? null : env.IYYE2_VISION_MODEL || "gemma-4-26B",
 			dailyMax: int(env, "IYYE2_VISION_DAILY_MAX", 30, 0, 1000),
+		},
+		pdf: {
+			on: env.IYYE2_PDF !== "0",
+			background: env.IYYE2_PDF_BACKGROUND === "1",
+			scanDailyMax: int(env, "IYYE2_PDF_SCAN_DAILY_MAX", 30, 0, 1000),
 		},
 		telegramAllowedUserIds: allowed,
 		memory: {

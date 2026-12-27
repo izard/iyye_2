@@ -27,7 +27,7 @@
 
 import { type ChildProcess, execFileSync, spawn } from "node:child_process";
 import { createHash, randomBytes } from "node:crypto";
-import { existsSync, lstatSync, mkdirSync, readdirSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, lstatSync, mkdirSync, readdirSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import type { Logger } from "../log.ts";
 import { runConfig } from "./config.ts";
@@ -58,6 +58,8 @@ export const DEFAULT_LIMITS: SandboxLimits = {
 export interface SandboxDeps {
 	stateDir: string;
 	log: Logger;
+	/** Another user of the same root (the PDF reader): its containers, bundles and workspaces are kept apart. */
+	name?: string;
 	runc?: string;
 	/** `systemd-run` (the limits); null runs runc directly (tests only: the fake runc). */
 	systemdRun?: string | null;
@@ -86,6 +88,7 @@ export class Sandbox {
 
 	constructor(deps: SandboxDeps) {
 		this.d = {
+			name: "",
 			runc: "runc",
 			systemdRun: "systemd-run",
 			skipManifestCheck: false,
@@ -95,7 +98,7 @@ export class Sandbox {
 			...deps,
 			limits: { ...DEFAULT_LIMITS, ...deps.limits },
 		};
-		this.paths = sandboxPaths(deps.stateDir);
+		this.paths = sandboxPaths(deps.stateDir, this.d.name);
 	}
 
 	get limits(): SandboxLimits {
@@ -128,9 +131,32 @@ export class Sandbox {
 		return join(this.paths.work, name);
 	}
 
+	/** One scope's workspace goes. */
+	discard(scope: string): void {
+		this.removeLeft(this.workDir(scope));
+	}
+
 	/** Every workspace goes (a completed night, `/forget`). */
 	wipeAll(): void {
-		rmSync(this.paths.work, { recursive: true, force: true });
+		this.removeLeft(this.paths.work);
+	}
+
+	/**
+	 * Delete what runs left. A run may have closed its folders to stop that: they are opened first. It never throws:
+	 * a folder that stays must not lose a result or keep Iyye from starting.
+	 */
+	private removeLeft(dir: string): void {
+		try {
+			rmSync(dir, { recursive: true, force: true });
+			return;
+		} catch {
+			openFolders(dir);
+		}
+		try {
+			rmSync(dir, { recursive: true, force: true });
+		} catch (err) {
+			this.d.log.warn("sandbox: a workspace could not be deleted", { dir, error: (err as Error).message });
+		}
 	}
 
 	private check(): string | null {
@@ -294,6 +320,17 @@ function minimalEnv(): NodeJS.ProcessEnv {
 			: {}),
 		...(process.env.HOME ? { HOME: process.env.HOME } : {}),
 	};
+}
+
+/** Give the owner back every folder under `dir`; links are never followed. */
+function openFolders(dir: string): void {
+	try {
+		if (!lstatSync(dir).isDirectory()) return;
+		chmodSync(dir, 0o700);
+		for (const name of readdirSync(dir)) openFolders(join(dir, name));
+	} catch {
+		// deleted, or too deep: the caller reports what stays
+	}
 }
 
 function dirBytes(dir: string): number {

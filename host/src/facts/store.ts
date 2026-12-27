@@ -25,6 +25,7 @@ import { getEvent } from "../state/events.ts";
 import { isInvestigationEntry } from "../state/observations.ts";
 import { IYYE_SCOPE, type StmEpisode, stmQuery } from "../state/stm.ts";
 import { isForgotten } from "../state/tombstones.ts";
+import { scansReadIn } from "../tools/web-pdf.ts";
 import { conflictsOf, getBelief } from "./beliefs.ts";
 import {
 	type DocTool,
@@ -121,7 +122,8 @@ function turnTools(db: Db, e: StmEpisode): DocTool[] {
 		ref: i + 1,
 		id: r.id,
 		tool: r.tool,
-		observes: OBSERVATION_TOOLS.includes(r.tool),
+		// Scanned pages in a PDF are read by the vision model: another model's answer, like a described image.
+		observes: OBSERVATION_TOOLS.includes(r.tool) && scansReadIn(r.result) === null,
 		text: r.result,
 	}));
 }

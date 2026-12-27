@@ -18,7 +18,8 @@
  *   check (a pinned `lookup`); TLS still verifies the hostname.
  * - Redirects are followed by hand, at most 5, each hop checked again.
  * - Limits: total time, body size (after decompression, so a compression
- *   bomb stops at the cap), text-like content types only.
+ *   bomb stops at the cap), text-like content types only. A caller that can
+ *   read PDFs may ask for them too (`pdf`): their bytes, whole or not at all.
  */
 
 import { lookup as dnsLookup } from "node:dns/promises";
@@ -35,6 +36,8 @@ export interface FetchedPage {
 	status: number;
 	contentType: string;
 	body: string;
+	/** A PDF's bytes (only when the caller asked for PDFs; `body` is then empty). */
+	pdf?: Buffer;
 	/** True when the body was cut at the size cap. */
 	truncated: boolean;
 }
@@ -45,6 +48,9 @@ export interface GuardedHttpOptions {
 	timeoutMs?: number;
 	/** Bytes kept after decompression. */
 	maxBytes?: number;
+	/** The largest PDF, and the time for one from its first answer on. */
+	maxPdfBytes?: number;
+	pdfTimeoutMs?: number;
 	maxRedirects?: number;
 	/** Tests: name resolution. Defaults to the system resolver, all addresses. */
 	resolve?: (host: string) => Promise<string[]>;
@@ -123,6 +129,8 @@ export class GuardedHttp {
 			userAgent: "Iyye/2.0 (self-hosted personal assistant; read-only web tool)",
 			timeoutMs: 20_000,
 			maxBytes: 2 * 1024 * 1024,
+			maxPdfBytes: 20 * 1024 * 1024,
+			pdfTimeoutMs: 60_000,
 			maxRedirects: 5,
 			resolve: async (host) => (await dnsLookup(host, { all: true, verbatim: true })).map((a) => a.address),
 			isBlocked: isBlockedAddress,
@@ -131,8 +139,8 @@ export class GuardedHttp {
 		};
 	}
 
-	/** GET a text resource. Throws FetchRefused (policy) or an Error (network, HTTP). */
-	async get(rawUrl: string): Promise<FetchedPage> {
+	/** GET a text resource, or with `pdf` a PDF as well. Throws FetchRefused (policy) or an Error (network, HTTP). */
+	async get(rawUrl: string, opts: { pdf?: boolean } = {}): Promise<FetchedPage> {
 		const deadline = Date.now() + this.o.timeoutMs;
 		let url = this.checkUrl(rawUrl);
 		for (let hop = 0; ; hop++) {
@@ -149,6 +157,21 @@ export class GuardedHttp {
 			if (status >= 400) {
 				res.resume();
 				throw new Error(`HTTP ${status} from ${url.host}`);
+			}
+			if (opts.pdf && maybePdf(contentType, url, res)) {
+				const max = this.o.maxPdfBytes;
+				const tooLarge = `the PDF is larger than ${Math.round(max / 1048576)} MB`;
+				if (Number(res.headers["content-length"] ?? 0) > max) {
+					res.destroy();
+					throw new FetchRefused(tooLarge);
+				}
+				const { bytes, truncated } = await this.readBody(res, Date.now() + this.o.pdfTimeoutMs, max);
+				// The marker may stand a little into the file; what does not have it is not a PDF, whatever it is called.
+				if (!bytes.subarray(0, 1024).includes("%PDF-"))
+					throw new FetchRefused(`not a text page or a PDF (${contentType})`);
+				// Its table of contents is at the end: half a PDF is not readable.
+				if (truncated) throw new FetchRefused(tooLarge);
+				return { url: url.toString(), status, contentType: "application/pdf", body: "", pdf: bytes, truncated };
 			}
 			if (!TEXT_TYPES.test(contentType)) {
 				res.resume();
@@ -226,7 +249,11 @@ export class GuardedHttp {
 		});
 	}
 
-	private readBody(res: IncomingMessage, deadline: number): Promise<{ bytes: Buffer; truncated: boolean }> {
+	private readBody(
+		res: IncomingMessage,
+		deadline: number,
+		maxBytes = this.o.maxBytes,
+	): Promise<{ bytes: Buffer; truncated: boolean }> {
 		const enc = String(res.headers["content-encoding"] ?? "").toLowerCase();
 		const stream =
 			enc === "gzip" || enc === "x-gzip"
@@ -258,7 +285,7 @@ export class GuardedHttp {
 			);
 			stream.on("data", (c: Buffer) => {
 				if (done) return;
-				const room = this.o.maxBytes - size;
+				const room = maxBytes - size;
 				if (c.length >= room) {
 					chunks.push(c.subarray(0, room));
 					size += room;
@@ -277,6 +304,15 @@ export class GuardedHttp {
 			});
 		});
 	}
+}
+
+/** Sent as a PDF, or as a file of no stated kind whose name says so (raw GitHub files are). */
+function maybePdf(contentType: string, url: URL, res: IncomingMessage): boolean {
+	if (contentType === "application/pdf" || contentType === "application/x-pdf") return true;
+	return (
+		/^(application|binary)\/octet-stream$/.test(contentType) &&
+		(/\.pdf$/i.test(url.pathname) || /\.pdf\b/i.test(String(res.headers["content-disposition"] ?? "")))
+	);
 }
 
 /** Decode with the header's charset, else an HTML meta charset, else UTF-8. */

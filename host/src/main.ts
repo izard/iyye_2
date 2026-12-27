@@ -107,6 +107,7 @@ import { inUsualHours, usualHoursFor } from "./people/card.ts";
 import { newContactKey, newContactNoticeToday, People, personNoteFor } from "./people/people.ts";
 import { guardClientRequests } from "./process/client-requests.ts";
 import { acquireHostLock, HOST, releaseHostLock } from "./process/host-lock.ts";
+import { missingPackages } from "./sandbox/provision.ts";
 import { Sandbox } from "./sandbox/sandbox.ts";
 import { SelfExpectations } from "./self/expectations.ts";
 import { Maintenance } from "./self/maintain.ts";
@@ -131,6 +132,7 @@ import { GuardedHttp } from "./tools/http.ts";
 import { memorySearchTool } from "./tools/memory-search.ts";
 import { iyyeMessenger, messagingToolkit } from "./tools/messaging.ts";
 import { monitorToolkit } from "./tools/monitor.ts";
+import { PdfReader, pageReader } from "./tools/pdf.ts";
 import { plansToolkit } from "./tools/plans.ts";
 import { currentTimeTool, systemStatusTool } from "./tools/probes.ts";
 import { projectToolkit } from "./tools/project.ts";
@@ -140,7 +142,7 @@ import { sandboxToolkit } from "./tools/sandbox.ts";
 import { selfToolkit } from "./tools/self.ts";
 import { localThinking, thinkComplete, thinkingToolkit } from "./tools/thinking.ts";
 import { visionToolkit } from "./tools/vision.ts";
-import { WEB_TOOLKIT, webFetchTool, webSearchTool } from "./tools/web.ts";
+import { WEB_TOOLKIT, type WebDeps, webFetchTool, webSearchTool } from "./tools/web.ts";
 import { actingOn, VoiceActor } from "./voice/act.ts";
 import { VoiceCommands } from "./voice/commands.ts";
 import { routerVoice } from "./voice/prompt.ts";
@@ -335,24 +337,57 @@ async function main(): Promise<number> {
 		workspace: config.workspaceDir,
 		...(config.projectRepo ? { project: config.projectRepo } : {}),
 	});
-	// One instance, in the people's broker and the background one (plan 0.010 M2): budgets by principal.
-	const webToolkit: Toolkit | null = config.web.enabled
-		? {
-				name: WEB_TOOLKIT,
-				description: "the public web",
-				effect: "read",
-				tools: [
-					webSearchTool({
-						db,
-						http: webHttp,
-						budget: config.web.dailyCalls,
-						searxng,
-						wikipediaLangs: config.web.wikipediaLangs,
-					}),
-					webFetchTool({ db, http: webHttp, budget: config.web.dailyCalls }),
-				],
-			}
-		: null;
+	const visionSpec = config.vision.model ? registry.models.find((m) => m.name === config.vision.model) : undefined;
+	// PDFs in `web_fetch` (plan 0.004 §12): Poppler in the sandbox's root, with containers and folders of its own
+	// (`IYYE2_SANDBOX=0` turns off the tool, not this). Missing: web_fetch refuses PDFs, as it always did.
+	let pdf: WebDeps["pdf"] = null;
+	if (config.web.enabled && config.pdf.on) {
+		const lacks = missingPackages(config.stateDir).filter((p) => p.startsWith("poppler"));
+		const box = new Sandbox({ stateDir: config.stateDir, log, name: "pdf", limits: { memoryMb: 1024 } });
+		const why =
+			process.platform === "linux" && lacks.length
+				? `${lacks.join(" and ")} not in the sandbox (node scripts/provision-sandbox.ts)`
+				: box.init();
+		if (why) log.info("pdf: not available", { why });
+		else {
+			box.wipeAll();
+			pdf = {
+				tools: new PdfReader(box),
+				scans:
+					visionSpec && !visionSpec.remote
+						? pageReader({
+								model: visionSpec.name,
+								hasProjector: () => visionSpec.mmproj?.available === true,
+								models,
+								url: router.url,
+							})
+						: null,
+				scanDailyMax: config.pdf.scanDailyMax,
+			};
+		}
+	}
+	// For the people's broker and the background one (plan 0.010 M2): budgets by principal.
+	const webToolkitWith = (pdfs: WebDeps["pdf"]): Toolkit | null =>
+		config.web.enabled
+			? {
+					name: WEB_TOOLKIT,
+					description: "the public web",
+					effect: "read",
+					tools: [
+						webSearchTool({
+							db,
+							http: webHttp,
+							budget: config.web.dailyCalls,
+							searxng,
+							wikipediaLangs: config.web.wikipediaLangs,
+						}),
+						webFetchTool({ db, http: webHttp, budget: config.web.dailyCalls, pdf: pdfs }),
+					],
+				}
+			: null;
+	const webToolkit = webToolkitWith(pdf);
+	// Iyye's own work reads PDFs only when switched on (a new M4 trial period); its web_fetch is otherwise as before.
+	const ownWebToolkit = webToolkitWith(config.pdf.background ? pdf : null);
 	// Owner decision 2026-10-09: the owner's turns may ask the other machine's reasoning model one question
 	// (effect `act`, owner-only). `remoteDevice` and `adenosine` are created below and read only when it runs.
 	// IYYE2_THINKING_MODEL, when set, is the thinking tool's model instead; on the background model's machine it
@@ -414,7 +449,6 @@ async function main(): Promise<number> {
 						? thinkingToolkit({ db, local: thinkingLocal, dailyMax: config.remote.thinkingDailyMax })
 						: null;
 	// Images people send on Telegram (owner decision 2026-10-09): the owner and trusted contacts (effect `trusted`).
-	const visionSpec = config.vision.model ? registry.models.find((m) => m.name === config.vision.model) : undefined;
 	const visionKit =
 		visionSpec && !visionSpec.remote && config.vision.dailyMax > 0
 			? visionToolkit({
@@ -623,7 +657,7 @@ async function main(): Promise<number> {
 				messaging,
 				// Last (plan 0.010 M2): the web for curiosity's investigations, on Iyye's own daily budget.
 				// Investigation sessions never get `messaging` (ToolBroker.allowed): a page must not make Iyye write.
-				...(webToolkit ? [webToolkit] : []),
+				...(ownWebToolkit ? [ownWebToolkit] : []),
 				// Last (2026-10-12): the sandbox for Iyye's own work, only when switched on (a new M4 trial period).
 				...(sandboxKit && config.sandbox.background ? [sandboxKit] : []),
 				...(monitorKit && config.monitor.background ? [monitorKit] : []),
@@ -662,6 +696,7 @@ async function main(): Promise<number> {
 		// Iyye's own work with the sandbox changes what investigations can do: a new period when switched on.
 		...(sandboxKit && config.sandbox.background ? { sandbox: "background" } : {}),
 		...(monitorKit && config.monitor.background ? { monitor: "background" } : {}),
+		...(pdf && config.pdf.background ? { pdf: "background" } : {}),
 		...(config.toolProgress.background ? { toolProgress: "background" } : {}),
 		// Plan 0.018 W3: letting the reasons from what is normal act is a new period.
 		...(config.self.signals === "act" ? { selfSignals: "act" } : {}),

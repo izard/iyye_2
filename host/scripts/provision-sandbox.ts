@@ -4,14 +4,14 @@
 /**
  * Provision the sandbox's root filesystem (owner decision 2026-10-12), once:
  * download Alpine's minirootfs (pinned: version, sha256 and sha512), extract
- * it without host ownership, install python3 from Alpine's signed repository
+ * it without host ownership, install python3 and Poppler from Alpine's signed repository
  * in a provisioning container (the only configuration ever given the host's
  * network), and write `provisioned.json` (the packages and a hash of the
  * tree). The host refuses a root that no longer matches it.
  *
  *   node scripts/provision-sandbox.ts [--force]
  *
- * Needs Linux, rootless runc (user namespaces allowed for runc by AppArmor)
+ * Needs Linux, systemd-run, rootless runc (user namespaces allowed for runc by AppArmor)
  * and network for the download. Writes only under `<state>/sandbox`.
  */
 
@@ -22,7 +22,14 @@ import { join } from "node:path";
 import { parseArgs } from "node:util";
 import { loadConfig } from "../src/config.ts";
 import { provisionConfig } from "../src/sandbox/config.ts";
-import { ALPINE, checkProvisioned, type SandboxManifest, sandboxPaths, treeHash } from "../src/sandbox/provision.ts";
+import {
+	ALPINE,
+	checkProvisioned,
+	missingPackages,
+	type SandboxManifest,
+	sandboxPaths,
+	treeHash,
+} from "../src/sandbox/provision.ts";
 
 const { values } = parseArgs({ options: { force: { type: "boolean", default: false } } });
 const config = loadConfig();
@@ -33,12 +40,19 @@ if (process.platform !== "linux" || process.arch !== "arm64") {
 	);
 	process.exit(2);
 }
-if (!values.force && checkProvisioned(config.stateDir) === null) {
+const missing = missingPackages(config.stateDir);
+if (!values.force && missing.length === 0 && checkProvisioned(config.stateDir) === null) {
 	console.log("provision-sandbox: already provisioned and matching its manifest (--force to redo)");
 	process.exit(0);
 }
+if (missing.length) console.log(`provision-sandbox: to install: ${missing.join(", ")}`);
 mkdirSync(p.dir, { recursive: true, mode: 0o700 });
-const env = { PATH: "/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin", HOME: process.env.HOME ?? "/" };
+const env = {
+	PATH: "/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin",
+	HOME: process.env.HOME ?? "/",
+	...(process.env.XDG_RUNTIME_DIR ? { XDG_RUNTIME_DIR: process.env.XDG_RUNTIME_DIR } : {}),
+	...(process.env.DBUS_SESSION_BUS_ADDRESS ? { DBUS_SESSION_BUS_ADDRESS: process.env.DBUS_SESSION_BUS_ADDRESS } : {}),
+};
 
 // 1. The pinned minirootfs, both digests checked.
 const tarball = join(p.dir, `alpine-minirootfs-${ALPINE.version}-${ALPINE.arch}.tar.gz`);
@@ -83,9 +97,23 @@ const run = (label: string, script: string) => {
 		tasks: 256,
 	});
 	writeFileSync(join(bundle, "config.json"), JSON.stringify(c));
+	// In a transient user scope, like a run (`sandbox.ts`): without one runc may not create the container's cgroup.
 	execFileSync(
-		"runc",
-		["--root", state, "run", "--bundle", bundle, `iyye-provision-${randomBytes(4).toString("hex")}`],
+		"systemd-run",
+		[
+			"--user",
+			"--scope",
+			"--quiet",
+			"--collect",
+			"--",
+			"runc",
+			"--root",
+			state,
+			"run",
+			"--bundle",
+			bundle,
+			`iyye-provision-${randomBytes(4).toString("hex")}`,
+		],
 		{
 			env,
 			stdio: "inherit",
