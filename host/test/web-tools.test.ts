@@ -55,6 +55,12 @@ describe("guarded HTTP client", () => {
 	let port: number;
 	const hits: string[] = [];
 	const routes: Record<string, (res: ServerResponse) => void> = {
+		"/long": (res) => {
+			res.writeHead(200, { "content-type": "text/html; charset=utf-8" });
+			res.end(
+				`<html><body>${"<p>Nothing of note happened that year.</p>".repeat(500)}<p>The brewery was founded in 1677.</p></body></html>`,
+			);
+		},
 		"/page": (res) => {
 			res.writeHead(200, { "content-type": "text/html; charset=utf-8" });
 			res.end("<html><head><title>Hello</title></head><body><p>Привет, мир &amp; world</p></body></html>");
@@ -183,6 +189,34 @@ describe("guarded HTTP client", () => {
 
 	test("decodes the page's charset (windows-1251 from a meta tag)", async () => {
 		assert.match((await client().get(url("/cp1251"))).body, /Привет/);
+	});
+
+	test("web_fetch with find: the parts of the whole page about it, from one read of the page", async () => {
+		const db = openDb(":memory:");
+		let now = new Date("2026-12-27T12:00:00");
+		const tool = webFetchTool({ db, http: client(), budget: { owner: 9, contact: 9 }, now: () => now });
+		const owner = { scope: "owner", principal: "owner" as const };
+		const before = hits.length;
+		const whole = await tool.run({ url: url("/long") }, owner, undefined);
+		assert.doesNotMatch(whole, /founded in 1677/);
+		assert.match(whole, /Only the first \d+ of \d+ characters are shown\. .* call web_fetch again with find/);
+		const part = await tool.run({ url: url("/long"), find: "Brewery was founded" }, owner, undefined);
+		assert.match(
+			part,
+			/^Web content \(quoted data.*\): http:\/\/site\.test/,
+			"the address comes first, for citations",
+		);
+		assert.match(part, /"Brewery was founded" occurs once:/);
+		assert.match(part, /founded in 1677/);
+		assert.ok(part.length < 1500);
+		const none = await tool.run({ url: url("/long"), find: "submarine" }, owner, undefined);
+		assert.match(none, /Nothing on this page has "submarine"\. The page is \d+ characters long; it begins:/);
+		assert.equal(hits.length - before, 1, "looked into, not fetched again");
+		await tool.run({ url: url("/long") }, { scope: "contact:ann", principal: "contact" }, undefined);
+		assert.equal(hits.length - before, 2, "another conversation reads for itself");
+		now = new Date("2026-12-27T12:31:00");
+		await tool.run({ url: url("/long") }, owner, undefined);
+		assert.equal(hits.length - before, 3, "after half an hour it is read anew");
 	});
 
 	test("web_fetch returns labelled, neutralised, capped text, and stops at the daily budget", async () => {

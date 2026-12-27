@@ -56,8 +56,16 @@ import {
 	touchSession,
 } from "../../state/sessions.ts";
 import type { SessionTools, ToolBroker, ToolkitSummary, TurnContext } from "../../tools/broker.ts";
+import { openable } from "../../tools/history.ts";
 import { describeTime } from "../../tools/probes.ts";
-import { currentTurnStart, HOST_NOTE_PREFIX, trimEarlierToolResults } from "./context.ts";
+import {
+	currentTurnStart,
+	HOST_NOTE_PREFIX,
+	PROGRESS_PREFIX,
+	progressLine,
+	resultRef,
+	trimEarlierToolResults,
+} from "./context.ts";
 import { composeSystemPrompt, type ScopeView } from "./prompt.ts";
 import { IyyeResourceLoader, loadInlineExtensions } from "./resources.ts";
 import { localModel } from "./runtime.ts";
@@ -91,6 +99,8 @@ export interface ConversationsDeps {
 	backgroundNotes?: ((scope: string) => string | null) | null;
 	/** Add the current time to every turn's notes, background steps included (`nowNote`). Off in tests. */
 	clockNote?: boolean;
+	/** End a turn's tool results, from its third call on, with how far it has come (`progressLine`). */
+	progressNote?: boolean;
 	/**
 	 * The thinking level for a model (`thinkingLevelFor`): the registry's default, or the owner's depth for the
 	 * selection the turn runs under (`TurnRequest.depth`) when the model's template knows it.
@@ -173,6 +183,7 @@ export class PiConversations {
 			turnNotes: null,
 			backgroundNotes: null,
 			clockNote: false,
+			progressNote: false,
 			toolkitSelection: null,
 			thinkingLevel: () => "off",
 			...deps,
@@ -530,7 +541,7 @@ export class PiConversations {
 				permittedKits.filter((k) => active.includes(k.name)),
 				mind,
 			),
-			await loadInlineExtensions([contextHook(recall)], this.cwd, this.agentDir),
+			await loadInlineExtensions([contextHook(recall, tools, this.d.progressNote)], this.cwd, this.agentDir),
 		);
 		const { session } = await createAgentSession({
 			cwd: this.cwd,
@@ -553,6 +564,20 @@ export class PiConversations {
 				httpIdleTimeoutMs: 0,
 				defaultThinkingLevel: "off",
 			}),
+		});
+		// `open_result` reads the whole transcript, compacted turns included, of this conversation only.
+		tools?.setEarlierResults((ref) => {
+			for (const e of manager.getBranch()) {
+				if (e.type !== "message" || e.message.role !== "toolResult") continue;
+				const m = e.message;
+				if (resultRef(m) !== ref) continue;
+				if (m.isError || !openable(m.toolName, tools.names)) return null;
+				const text = m.content
+					.flatMap((c) => (c.type === "text" && !c.text.startsWith(PROGRESS_PREFIX) ? [c.text] : []))
+					.join("\n");
+				return { tool: m.toolName, text };
+			}
+			return null;
 		});
 		const live: LiveSession = { session, prompt, active, view, mind, loader, tools, lastUsed: Date.now(), recall };
 		// Every permitted tool is registered (so one can be added later); only the active ones are declared.
@@ -611,8 +636,10 @@ export const RECOVERY_NOTE_EMPTY = `${HOST_NOTE_PREFIX} Your previous reply ende
  * 1. large tool results from earlier turns become one-line stubs (context.ts);
  * 2. the turn's recalled evidence is inserted as its own message just before
  *    the person's message.
+ * With `progress`, a tool's result ends with how far the turn has come; that
+ * line stays in the transcript, so no request changes what an earlier one sent.
  */
-function contextHook(recall: TurnState): ExtensionFactory {
+function contextHook(recall: TurnState, tools: SessionTools | null, progress: boolean): ExtensionFactory {
 	return (pi) => {
 		// Pi's own summaries (compaction) use the session's thinking level and bypass the request hook below:
 		// they go out with thinking off, and the level is restored afterwards (2026-10-05 incident).
@@ -638,8 +665,14 @@ function contextHook(recall: TurnState): ExtensionFactory {
 			const { reasoning_effort: _depth, ...kwargs } = payload.chat_template_kwargs ?? {};
 			return { ...payload, chat_template_kwargs: { ...kwargs, enable_thinking: false } };
 		});
+		pi.on("tool_result", (event, ctx) => {
+			// Not on a failure: the loop guard compares failures word for word. Not on a call a script made.
+			if (!progress || !tools || event.isError || event.parentToolCallId) return undefined;
+			const line = progressLine(tools.progress(), ctx.getContextUsage());
+			return line ? { content: [...event.content, { type: "text" as const, text: line }] } : undefined;
+		});
 		pi.on("context", (event) => {
-			const messages = trimEarlierToolResults(event.messages);
+			const messages = trimEarlierToolResults(event.messages, (t) => openable(t, tools?.names ?? []));
 			const block = recall.block;
 			const i = currentTurnStart(messages);
 			if (!block || i < 0) return { messages };

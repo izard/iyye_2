@@ -88,7 +88,11 @@ export interface ToolContext {
 	turn?: TurnContext;
 	/** A contact the owner marked trusted (from the kernel's view, never the conversation): may use `reach`. */
 	trusted?: boolean;
+	/** A tool result of an earlier turn of this same conversation, by the ref in its stub (`open_result`). */
+	earlierResult?: EarlierResults;
 }
+
+export type EarlierResults = (ref: string) => { tool: string; text: string } | null;
 
 export interface IyyeTool<P extends TSchema = TSchema> {
 	name: string;
@@ -161,6 +165,10 @@ export interface SessionTools {
 	beginTurn(turn?: TurnContext): void;
 	/** Refuse every further call this turn (a recovery step must answer, not research). */
 	closeTurn(): void;
+	/** Calls made this turn, and how many a turn may make. */
+	progress(): { used: number; max: number };
+	/** Where this session's earlier results are read from (its own transcript, set by the host once it is open). */
+	setEarlierResults(read: EarlierResults): void;
 }
 
 export interface BrokerDeps {
@@ -173,6 +181,14 @@ export interface BrokerDeps {
 	maxCallsPerTurn?: number;
 	/** Longest text a tool result may return to the model. */
 	maxResultChars?: number;
+}
+
+/** One session's state across its tool calls. */
+interface TurnBudget {
+	used: number;
+	closed: boolean;
+	turn?: TurnContext | undefined;
+	earlier?: EarlierResults;
 }
 
 export class ToolBroker {
@@ -236,7 +252,7 @@ export class ToolBroker {
 			(k) => ToolBroker.allowed(k, ctx.principal, ctx.trusted, ctx.scope) && k.tools.length > 0,
 		);
 		const permitted = kits.flatMap((k) => k.tools);
-		const budget: { used: number; closed: boolean; turn?: TurnContext } = { used: 0, closed: false };
+		const budget: TurnBudget = { used: 0, closed: false };
 		return {
 			definitions: permitted.map((t) => this.definition(t, ctx, budget)),
 			names: permitted.map((t) => t.name),
@@ -259,14 +275,14 @@ export class ToolBroker {
 			closeTurn: () => {
 				budget.closed = true;
 			},
+			progress: () => ({ used: budget.used, max: this.d.maxCallsPerTurn }),
+			setEarlierResults: (read) => {
+				budget.earlier = read;
+			},
 		};
 	}
 
-	private definition(
-		tool: IyyeTool,
-		ctx: ToolContext,
-		budget: { used: number; closed?: boolean; turn?: TurnContext },
-	): ToolDefinition {
+	private definition(tool: IyyeTool, ctx: ToolContext, budget: TurnBudget): ToolDefinition {
 		return {
 			name: tool.name,
 			label: tool.label,
@@ -309,7 +325,11 @@ export class ToolBroker {
 					);
 				}
 				try {
-					const text = await tool.run(params as never, { ...ctx, turn: budget.turn }, signal);
+					const text = await tool.run(
+						params as never,
+						{ ...ctx, turn: budget.turn, ...(budget.earlier ? { earlierResult: budget.earlier } : {}) },
+						signal,
+					);
 					return finish(
 						"ok",
 						text.length > this.d.maxResultChars ? `${text.slice(0, this.d.maxResultChars)}…` : text,

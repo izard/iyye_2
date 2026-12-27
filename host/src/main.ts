@@ -126,6 +126,7 @@ import { recordIyyeEntry } from "./state/stm.ts";
 import { appendFeed } from "./state/web.ts";
 import { PLAN_STEP_SCOPE, ToolBroker, type Toolkit } from "./tools/broker.ts";
 import { emailToolkit } from "./tools/email.ts";
+import { historyToolkit } from "./tools/history.ts";
 import { GuardedHttp } from "./tools/http.ts";
 import { memorySearchTool } from "./tools/memory-search.ts";
 import { iyyeMessenger, messagingToolkit } from "./tools/messaging.ts";
@@ -492,12 +493,15 @@ async function main(): Promise<number> {
 			...(emailKit ? [emailKit] : []),
 			// Last (plan 0.018 W4): Iyye's own records about its body, effect `private`.
 			selfKit,
+			// Last (2026-12-27): earlier results and past chats, word for word; everyone, their own only.
+			historyToolkit(db),
 		],
 	});
 	const runtime = await createLocalModelRuntime({ routerUrl: router.url, registry });
 	const selectionActs = config.decisions.toolkitSelection === "act";
 	const conversations = new PiConversations({
 		clockNote: true,
+		progressNote: config.toolProgress.on,
 		db,
 		runtime,
 		thinkingLevel: (m, depth) => thinkingLevelFor(registry, m, depth ? getThinkingDepth(db, depth) : null),
@@ -601,6 +605,7 @@ async function main(): Promise<number> {
 	// Background work (plan 0.007 S1): its own conversations and read-only toolkits, on the background model.
 	const backgroundConversations = new PiConversations({
 		clockNote: true,
+		progressNote: config.toolProgress.background,
 		db,
 		runtime,
 		thinkingLevel: (m, depth) => thinkingLevelFor(registry, m, depth ? getThinkingDepth(db, depth) : null),
@@ -657,6 +662,7 @@ async function main(): Promise<number> {
 		// Iyye's own work with the sandbox changes what investigations can do: a new period when switched on.
 		...(sandboxKit && config.sandbox.background ? { sandbox: "background" } : {}),
 		...(monitorKit && config.monitor.background ? { monitor: "background" } : {}),
+		...(config.toolProgress.background ? { toolProgress: "background" } : {}),
 		// Plan 0.018 W3: letting the reasons from what is normal act is a new period.
 		...(config.self.signals === "act" ? { selfSignals: "act" } : {}),
 	});

@@ -81,6 +81,11 @@ export interface Config {
 	 * Iyye's own work only with `IYYE2_MONITOR_BACKGROUND=1` (a new M4 trial period).
 	 */
 	monitor: { on: boolean; background: boolean };
+	/**
+	 * How far a turn has come, at the end of its tool results from the third call on (2026-12-27). People's turns
+	 * by default; Iyye's own work only with `IYYE2_TOOL_PROGRESS_BACKGROUND=1` (a new M4 trial period).
+	 */
+	toolProgress: { on: boolean; background: boolean };
 	/** No background step starts this soon after chat activity, and steps are spaced this far apart. */
 	backgroundQuietS: number;
 	backgroundGapS: number;
@@ -386,6 +391,10 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
 		modelsMax: int(env, "IYYE2_MODELS_MAX", 2, 1, 16),
 		backgroundModel: env.IYYE2_BACKGROUND_MODEL || "gemma-4-E4B",
 		monitor: { on: env.IYYE2_MONITOR !== "0", background: env.IYYE2_MONITOR_BACKGROUND === "1" },
+		toolProgress: {
+			on: env.IYYE2_TOOL_PROGRESS !== "0",
+			background: env.IYYE2_TOOL_PROGRESS_BACKGROUND === "1",
+		},
 		sandbox: {
 			on: env.IYYE2_SANDBOX !== "0",
 			background: env.IYYE2_SANDBOX_BACKGROUND === "1",

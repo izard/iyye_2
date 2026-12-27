@@ -52,6 +52,8 @@ export const ALWAYS_ON: readonly string[] = [
 	"email",
 	// Iyye's own records about its body (plan 0.018 W4), the owner's sessions only.
 	"self",
+	// Earlier results and past chats (2026-12-27): a stub that names `open_result` needs it declared.
+	"history",
 ];
 
 export const TOOLKIT_SELECTION: Role = {
