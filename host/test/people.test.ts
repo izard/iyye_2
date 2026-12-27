@@ -5,6 +5,7 @@ import assert from "node:assert/strict";
 import { describe, test } from "node:test";
 import { admitTelegramUpdate } from "../src/kernel/admission.ts";
 import { handleOwnerCommand } from "../src/kernel/commands.ts";
+import { localStamp } from "../src/local-time.ts";
 import { silentLogger } from "../src/log.ts";
 import { MemoryControl } from "../src/memory/control.ts";
 import { formatRecalled, MemoryGateway } from "../src/memory/gateway.ts";
@@ -303,7 +304,9 @@ describe("a person's card (plan 0.018 W5)", () => {
 		const text = cardLines(c, NOW).join("\n");
 		assert.match(
 			text,
-			/^Who they are to you: "my wife"\nWrites: 13 message\(s\) on 6 day\(s\) in the last 30; last 16 h ago; first 2026-11-17\nUsually writes between 17:00 and 20:59 \(local time here\)\nWrites in: Cyrillic script \(12 message\(s\)\), Latin script \(1 message\(s\)\)\nBetween them and Iyye: 1 reminder\(s\) waiting, the next 2026-11-24 08:00 UTC; 1 plan\(s\) proposed/,
+			new RegExp(
+				`^Who they are to you: "my wife"\\nWrites: 13 message\\(s\\) on 6 day\\(s\\) in the last 30; last 16 h ago; first 2026-11-17\\nUsually writes between 17:00 and 20:59 \\(local time here\\)\\nWrites in: Cyrillic script \\(12 message\\(s\\)\\), Latin script \\(1 message\\(s\\)\\)\\nBetween them and Iyye: 1 reminder\\(s\\) waiting, the next ${localStamp("2026-11-24T08:00:00Z")}; 1 plan\\(s\\) proposed`,
+			),
 		);
 		assert.equal(inUsualHours(c.usualHours!, 18), true);
 		assert.equal(inUsualHours(c.usualHours!, 10), false);

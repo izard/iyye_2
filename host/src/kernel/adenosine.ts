@@ -22,6 +22,7 @@
  *   unloads are absorbed by it instead of charged to the next day.
  */
 
+import { clockTime } from "../local-time.ts";
 import type { Logger } from "../log.ts";
 import type { Db } from "../state/db.ts";
 import { getKv, setKv } from "../state/kv.ts";
@@ -234,7 +235,7 @@ export class Adenosine {
 		const head = `adenosine ${level.toFixed(2)}`;
 		if (level < this.d.windDown) return `${head}: tired, sleeps at the next quiet moment`;
 		const at = this.tiredAt();
-		const tired = at ? `; tired (below ${this.d.windDown}) near ${hhmm(at)} at this rate` : "";
+		const tired = at ? `; tired (below ${this.d.windDown}) near ${clockTime(at)} at this rate` : "";
 		if (level < this.d.reserve)
 			return `${head}: low, background work waits for the night (reserve ${this.d.reserve})${tired}`;
 		return `${head}: background work allowed (reserve ${this.d.reserve})${tired}`;
@@ -259,7 +260,7 @@ export class Adenosine {
 		];
 		if (lastRefill)
 			lines.push(
-				`last refill: ${lastRefill.kind === "refill_night" ? "a full night" : "an interrupted night"} at ${hhmm(new Date(lastRefill.at))}, to ${lastRefill.level_after.toFixed(2)}`,
+				`last refill: ${lastRefill.kind === "refill_night" ? "a full night" : "an interrupted night"} at ${clockTime(new Date(lastRefill.at))}, to ${lastRefill.level_after.toFixed(2)}`,
 			);
 		const spent = rows.filter((r) => r.s < 0);
 		if (spent.length === 0) lines.push("last 24 h: nothing charged yet");
@@ -304,8 +305,4 @@ const LABELS: Record<string, string> = {
 
 function round(x: number): number {
 	return Math.round(x * 1000) / 1000;
-}
-
-function hhmm(d: Date): string {
-	return d.toTimeString().slice(0, 5);
 }

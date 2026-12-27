@@ -15,6 +15,7 @@ import { execFileSync } from "node:child_process";
 import { existsSync, statfsSync, statSync } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
+import { gitIn } from "../process/git.ts";
 
 export type Severity = "none" | "minor" | "threshold";
 
@@ -203,12 +204,7 @@ interface Commit {
 /** A read-only look at a repository: the latest commits and uncommitted changes. Fixed git arguments only. */
 export function gitState(repo: string, now: Date): ProbeResult {
 	if (!existsSync(join(repo, ".git"))) return { error: `${repo} is not a git repository` };
-	const git = (...args: string[]) =>
-		execFileSync("git", ["-C", repo, ...args], {
-			encoding: "utf8",
-			timeout: 10_000,
-			env: { PATH: "/usr/bin:/bin:/usr/local/bin:/opt/homebrew/bin", HOME: repo },
-		});
+	const git = gitIn(repo);
 	let commits: Commit[] = [];
 	try {
 		commits = git("log", "-n", "20", "--format=%h%x09%cI%x09%s")

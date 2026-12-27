@@ -16,6 +16,7 @@
 
 import type { InboundMail } from "../channels/email/inbound.ts";
 import type { Channel, TelegramInbound, WebOwnerMessage } from "../channels/types.ts";
+import { startOfDay } from "../local-time.ts";
 import {
 	type Contact,
 	createContactWithBinding,
@@ -317,7 +318,7 @@ export function admitEmail(
 			if (known) spoofed = address;
 		} else if (getEventByDedupKey(db, dedupKey)) reason = "duplicate_message";
 		else {
-			const since = startOfLocalDay(deps.now());
+			const since = startOfDay(deps.now());
 			const fromSender = (contactId: string) =>
 				(
 					db
@@ -446,10 +447,4 @@ function createEmailContact(deps: AdmissionDeps, address: string, name: string, 
 function isOwnerLinkedAddress(db: Db, address: string): boolean {
 	const account = findContactByBinding(db, "email", address);
 	return !!account && account.id !== OWNER_EMAIL_CONTACT_ID && resolvePerson(db, account).kind === "owner";
-}
-
-function startOfLocalDay(d: Date): string {
-	const s = new Date(d);
-	s.setHours(0, 0, 0, 0);
-	return s.toISOString();
 }

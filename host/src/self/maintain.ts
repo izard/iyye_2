@@ -32,6 +32,7 @@ import { randomUUID } from "node:crypto";
 import { existsSync, lstatSync, readdirSync, readFileSync, realpathSync, rmSync, statfsSync, statSync } from "node:fs";
 import { homedir } from "node:os";
 import { basename, dirname, join, sep } from "node:path";
+import { localStamp } from "../local-time.ts";
 import type { Logger } from "../log.ts";
 import type { Db } from "../state/db.ts";
 import { getKv, setKv } from "../state/kv.ts";
@@ -636,9 +637,7 @@ export class Maintenance {
 		if (runs.length === 0) return "maintenance has not removed anything yet";
 		const lines = ["maintenance runs (newest first):"];
 		for (const r of runs) {
-			lines.push(
-				`  ${r.at.slice(0, 16).replace("T", " ")} — ${runLine(r)} [${r.by === "owner" ? "you asked" : r.reason}]`,
-			);
+			lines.push(`  ${localStamp(r.at)} — ${runLine(r)} [${r.by === "owner" ? "you asked" : r.reason}]`);
 			for (const x of r.removed.slice(0, 8)) lines.push(`      ${x.name} — ${sizeText(x.bytes)}`);
 			if (r.removed.length > 8) lines.push(`      … and ${r.removed.length - 8} more`);
 		}

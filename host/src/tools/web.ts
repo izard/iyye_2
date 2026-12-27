@@ -17,7 +17,9 @@
  */
 
 import { Type } from "typebox";
+import { startOfDay } from "../local-time.ts";
 import type { Db } from "../state/db.ts";
+import { neutral } from "../text.ts";
 import { type IyyeTool, shorten, type ToolContext, WEB_TOOLKIT } from "./broker.ts";
 import { decodeEntities, htmlToText } from "./html-text.ts";
 import { type FetchedPage, FetchRefused, type GuardedHttp } from "./http.ts";
@@ -210,8 +212,6 @@ export function webFetchTool(deps: WebDeps): IyyeTool<typeof FETCH_PARAMS> {
 /** A refusal message when this scope has used its web budget for today, else null. */
 export function overBudget(d: { db: Db; budget: WebBudget; now?: () => Date }, ctx: ToolContext): string | null {
 	const now = (d.now ?? (() => new Date()))();
-	const midnight = new Date(now);
-	midnight.setHours(0, 0, 0, 0);
 	// Background sessions each have their own scope (`iyye:inv:<id>:<n>`): counted per scope they would be
 	// unbounded, so all of Iyye's own work shares one bucket.
 	const own = ctx.principal === "iyye";
@@ -220,7 +220,7 @@ export function overBudget(d: { db: Db; budget: WebBudget; now?: () => Date }, c
 			.prepare(
 				`SELECT count(*) AS n FROM tool_calls WHERE ${own ? "scope LIKE 'iyye:%'" : "scope = ?"} AND toolkit = ? AND outcome = 'ok' AND started_at >= ?`,
 			)
-			.get(...(own ? [] : [ctx.scope]), WEB_TOOLKIT, midnight.toISOString()) as { n: number }
+			.get(...(own ? [] : [ctx.scope]), WEB_TOOLKIT, startOfDay(now)) as { n: number }
 	).n;
 	const limit = own ? (d.budget.iyye ?? 20) : ctx.principal === "owner" ? d.budget.owner : d.budget.contact;
 	return used >= limit
@@ -329,8 +329,4 @@ export function quoteWeb(
 		body || "(the page has no readable text)",
 		...(cut ? ["", "[the page continues; only the beginning is shown]"] : []),
 	].join("\n");
-}
-
-function neutral(s: string): string {
-	return s.replace(/</g, "‹").replace(/>/g, "›");
 }

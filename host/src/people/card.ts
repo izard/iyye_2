@@ -18,6 +18,7 @@
 
 import { evidenceOf, getBelief } from "../facts/beliefs.ts";
 import { beliefLine } from "../facts/disclosure.ts";
+import { localStamp } from "../local-time.ts";
 import { localParts } from "../self/normal.ts";
 import { accountsOf, type Contact, OWNER_CONTACT_ID } from "../state/contacts.ts";
 import type { Db } from "../state/db.ts";
@@ -248,17 +249,17 @@ export function hoursText(u: UsualHours): string {
 	return `between ${hh(u.from)} and ${String(u.to).padStart(2, "0")}:59`;
 }
 
+/** How long ago, in minutes, hours or days. */
+function agoText(iso: string, now: Date): string {
+	const min = Math.round((now.getTime() - Date.parse(iso)) / 60_000);
+	if (min < 90) return `${Math.max(min, 0)} min ago`;
+	return min < 48 * 60 ? `${Math.round(min / 60)} h ago` : `${Math.round(min / 1440)} days ago`;
+}
+
 /** The card as the owner reads it in `/person`. */
 export function cardLines(c: PersonCard, now: Date): string[] {
 	const day = (iso: string | null) => (iso ? iso.slice(0, 10) : "?");
-	const ago = (iso: string) => {
-		const min = Math.round((now.getTime() - Date.parse(iso)) / 60_000);
-		return min < 90
-			? `${Math.max(min, 0)} min ago`
-			: min < 48 * 60
-				? `${Math.round(min / 60)} h ago`
-				: `${Math.round(min / 1440)} days ago`;
-	};
+	const ago = (iso: string) => agoText(iso, now);
 	const lines: string[] = [];
 	lines.push(`Who they are to you: ${c.relation ? JSON.stringify(c.relation) : "not said"}`);
 	lines.push(
@@ -274,7 +275,7 @@ export function cardLines(c: PersonCard, now: Date): string[] {
 		lines.push(`Writes in: ${c.scripts.map((s) => `${s.script} script (${s.messages} message(s))`).join(", ")}`);
 	const open = [
 		c.reminders.waiting
-			? `${c.reminders.waiting} reminder(s) waiting${c.reminders.next ? `, the next ${c.reminders.next.slice(0, 16).replace("T", " ")} UTC` : ""}`
+			? `${c.reminders.waiting} reminder(s) waiting${c.reminders.next ? `, the next ${localStamp(c.reminders.next)}` : ""}`
 			: null,
 		...Object.entries(c.plans).map(([state, n]) => `${n} plan(s) ${state}`),
 		c.lastFollowUp ? `Iyye last asked how something went ${ago(c.lastFollowUp.at)}: ${c.lastFollowUp.outcome}` : null,
@@ -293,14 +294,6 @@ export function cardLines(c: PersonCard, now: Date): string[] {
 
 /** One short line for the owner's about-me note. */
 export function cardSummary(name: string, trusted: boolean, c: PersonCard, now: Date): string {
-	const hours = (iso: string) => {
-		const min = Math.round((now.getTime() - Date.parse(iso)) / 60_000);
-		return min < 90
-			? `${Math.max(min, 0)} min ago`
-			: min < 48 * 60
-				? `${Math.round(min / 60)} h ago`
-				: `${Math.round(min / 1440)} days ago`;
-	};
 	const open = [
 		c.reminders.waiting ? `${c.reminders.waiting} reminder(s) waiting` : null,
 		Object.values(c.plans).reduce((a, n) => a + n, 0)
@@ -308,7 +301,7 @@ export function cardSummary(name: string, trusted: boolean, c: PersonCard, now: 
 			: null,
 	].filter(Boolean);
 	return [
-		`${JSON.stringify(name.slice(0, 40))}${c.relation ? ` (${JSON.stringify(c.relation.slice(0, 60))})` : ""}${trusted ? ", trusted" : ""}: ${c.messages30} message(s) in 30 days${c.lastSeen ? `, last ${hours(c.lastSeen)}` : ""}`,
+		`${JSON.stringify(name.slice(0, 40))}${c.relation ? ` (${JSON.stringify(c.relation.slice(0, 60))})` : ""}${trusted ? ", trusted" : ""}: ${c.messages30} message(s) in 30 days${c.lastSeen ? `, last ${agoText(c.lastSeen, now)}` : ""}`,
 		c.usualHours ? `usually writes ${hoursText(c.usualHours)}` : null,
 		...open,
 	]

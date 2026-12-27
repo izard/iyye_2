@@ -3,6 +3,7 @@
 
 /** Mail Iyye received (plan 0.015, migration 042): the owner's `/email` view and the day summary's count. */
 
+import { localStamp, startOfDay } from "../local-time.ts";
 import type { Db } from "./db.ts";
 
 interface InboxRow {
@@ -67,7 +68,7 @@ export function emailInboxReport(db: Db, status: string, limit = 20): string {
 					? `answered, reply ${r.action_state}`
 					: `${VERDICT[r.verdict] ?? r.verdict}${r.verdict === "failed" && r.reason ? ` (${r.reason.slice(0, 80)})` : ""}`;
 		lines.push(
-			`  ${r.received_at.slice(0, 16).replace("T", " ")} ${who ? `${who} ` : ""}<${r.from_address}>${trust ? ` (${trust})` : ""} · ${JSON.stringify(r.subject.slice(0, 60))} · ${verdict}${r.authenticated ? "" : " · unverified sender"}`,
+			`  ${localStamp(r.received_at)} ${who ? `${who} ` : ""}<${r.from_address}>${trust ? ` (${trust})` : ""} · ${JSON.stringify(r.subject.slice(0, 60))} · ${verdict}${r.authenticated ? "" : " · unverified sender"}`,
 		);
 	}
 	return lines.join("\n");
@@ -95,13 +96,11 @@ export function emailDayLine(db: Db, from: string, to: string): string | null {
 
 /** The owner's notices today about unverified mail claiming a known address (at most a few a day). */
 export function spoofNoticesToday(db: Db, now = new Date()): number {
-	const since = new Date(now);
-	since.setHours(0, 0, 0, 0);
 	return (
 		db
 			.prepare(
 				"SELECT count(*) AS n FROM actions WHERE idempotency_key LIKE 'notice:email-unverified:%' AND created_at >= ?",
 			)
-			.get(since.toISOString()) as { n: number }
+			.get(startOfDay(now)) as { n: number }
 	).n;
 }

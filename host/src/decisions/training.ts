@@ -48,6 +48,7 @@ import { spawn } from "node:child_process";
 import { createHash } from "node:crypto";
 import { existsSync, lstatSync, readdirSync, readFileSync, rmSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
+import { localStamp } from "../local-time.ts";
 import { acquireHostLock, releaseHostLock } from "../process/host-lock.ts";
 import type { Db } from "../state/db.ts";
 import {
@@ -697,7 +698,7 @@ export function learningReport(
 	if (sessions.length === 0) lines.push("no session has run yet");
 	else lines.push("the last sessions:");
 	for (const r of sessions) {
-		const when = r.started_at.slice(0, 16).replace("T", " ");
+		const when = localStamp(r.started_at);
 		if (r.outcome === "candidate") {
 			const sum = JSON.parse(r.summary_json ?? "{}") as {
 				trained?: Trainable[];

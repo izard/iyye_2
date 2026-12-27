@@ -37,6 +37,7 @@
  */
 
 import { Type } from "typebox";
+import { startOfDay } from "../local-time.ts";
 import type { Logger } from "../log.ts";
 import type { ModelLease, OpResult } from "../models/manager.ts";
 import type { Registry } from "../models/registry.ts";
@@ -321,14 +322,12 @@ export function thinkingAwayNote(machine: string, why: string): string {
 
 /** Questions the thinking model answered since local midnight. */
 function answeredToday(db: Db, now: Date): number {
-	const midnight = new Date(now);
-	midnight.setHours(0, 0, 0, 0);
 	return (
 		db
 			.prepare(
 				"SELECT count(*) AS n FROM tool_calls WHERE tool = ? AND outcome = 'ok' AND (result LIKE ? OR result LIKE ?) AND started_at >= ?",
 			)
-			.get(ASK_THINKING_TOOL, `%${ANSWERED} after%`, `%${LOCAL_ANSWERED} after%`, midnight.toISOString()) as {
+			.get(ASK_THINKING_TOOL, `%${ANSWERED} after%`, `%${LOCAL_ANSWERED} after%`, startOfDay(now)) as {
 			n: number;
 		}
 	).n;

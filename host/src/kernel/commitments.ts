@@ -17,6 +17,7 @@
  * - The action carries the commitment: the outbox settles both together.
  */
 
+import { clockTime } from "../local-time.ts";
 import type { Logger } from "../log.ts";
 import type { Route } from "../outbox/outbox.ts";
 import { type Commitment, dueCommitments, insertCommitment, quoteReminder } from "../state/commitments.ts";
@@ -99,7 +100,7 @@ export class CommitmentClock {
 				lateMs > this.d.lateMs
 					? ` (late: due at ${describeAt(due)})`
 					: lateMs > 5 * 60_000
-						? ` (due at ${due.toTimeString().slice(0, 5)})`
+						? ` (due at ${clockTime(due)})`
 						: "";
 			await this.d.outbox.sendOwn({
 				key: `reminder:${c.id}`,

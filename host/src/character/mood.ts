@@ -32,6 +32,7 @@
  * person's message (a Kev role) and the spoken mood remark are not built yet.
  */
 
+import { clockTime, localStamp } from "../local-time.ts";
 import type { Db } from "../state/db.ts";
 
 export const MOOD_VERSION = 1;
@@ -217,8 +218,8 @@ export function moodReport(db: Db, now: Date, names: (scope: string) => string =
 	};
 	const lines = [
 		`mood (version ${MOOD_VERSION}, from records only; read only by the voice, which is in shadow):`,
-		`  energy: ${energyWord(m.energy)}${m.energy === null ? "" : ` (${m.energy.toFixed(2)}, adenosine at ${m.sources.energy!.at.slice(11, 16)} UTC)`}`,
-		`  ease: ${easeWord(m.ease)} (${m.ease.toFixed(2)}, since ${m.sources.day_start ? `the night ending ${m.sources.day_start.slice(0, 16).replace("T", " ")} UTC` : `${EASE_WINDOW_H} h ago`}; good: ${top(m.sources.good)}; bad: ${top(m.sources.bad)})`,
+		`  energy: ${energyWord(m.energy)}${m.energy === null ? "" : ` (${m.energy.toFixed(2)}, adenosine at ${clockTime(m.sources.energy!.at)})`}`,
+		`  ease: ${easeWord(m.ease)} (${m.ease.toFixed(2)}, since ${m.sources.day_start ? `the night ending ${localStamp(m.sources.day_start)}` : `${EASE_WINDOW_H} h ago`}; good: ${top(m.sources.good)}; bad: ${top(m.sources.bad)})`,
 	];
 	const active = db
 		.prepare(

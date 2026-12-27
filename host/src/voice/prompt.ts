@@ -19,6 +19,7 @@
 import { createHash } from "node:crypto";
 import type { CharacterState, StyleDial } from "../character/character.ts";
 import { STYLE_NAMES, styleWord } from "../character/character.ts";
+import { completeOnce } from "../models/complete.ts";
 
 const EN = [
 	"You rewrite one message from Iyye, a personal assistant, in Iyye's own voice.",
@@ -95,35 +96,18 @@ export type VoiceComplete = (
  * explicit max_tokens). Only a finished answer counts (`finish_reason` stop).
  */
 export function routerVoice(routerUrl: string | ((model: string) => string)): VoiceComplete {
-	return async (model, system, user, maxTokens, signal) => {
-		const base = typeof routerUrl === "string" ? routerUrl : routerUrl(model);
-		const res = await fetch(`${base}/v1/chat/completions`, {
-			method: "POST",
-			headers: { "content-type": "application/json" },
-			body: JSON.stringify({
+	return async (model, system, user, maxTokens, signal) =>
+		cleanVoiceOutput(
+			await completeOnce(typeof routerUrl === "string" ? routerUrl : routerUrl(model), {
 				model,
-				stream: false,
-				max_tokens: maxTokens,
+				system,
+				user,
+				maxTokens,
 				temperature: 0.3,
-				repeat_penalty: 1.0,
-				chat_template_kwargs: { enable_thinking: false },
-				messages: [
-					{ role: "system", content: system },
-					{ role: "user", content: user },
-				],
+				repeatPenalty: 1.0,
+				signal,
 			}),
-			signal: AbortSignal.any([signal, AbortSignal.timeout(600_000)]), // a hang detector, not a latency budget
-		});
-		if (!res.ok) throw new Error(`the model answered HTTP ${res.status}`);
-		const body = (await res.json()) as { choices?: { message?: { content?: unknown }; finish_reason?: unknown }[] };
-		const choice = Array.isArray(body.choices) ? body.choices[0] : undefined;
-		if (choice?.finish_reason === "length") throw new Error(`the answer was cut off at ${maxTokens} tokens`);
-		if (!choice || typeof choice.message?.content !== "string")
-			throw new Error("the model's response had no answer text");
-		if (choice.finish_reason !== "stop")
-			throw new Error(`the answer ended with ${JSON.stringify(choice.finish_reason ?? null)}, not "stop"`);
-		return cleanVoiceOutput(choice.message.content);
-	};
+		);
 }
 
 export function cleanVoiceOutput(raw: string): string {

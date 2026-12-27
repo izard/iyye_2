@@ -3,6 +3,7 @@
 
 /** `/focus` (plan 0.007 S1): what Iyye is doing now, the rule that chose it, and its background queue. */
 
+import { clockTime } from "../local-time.ts";
 import { backgroundJobsIn } from "../state/background.ts";
 import type { Db } from "../state/db.ts";
 import type { BackgroundWorker } from "./background.ts";
@@ -21,7 +22,7 @@ export interface FocusState {
 }
 
 export function focusReport(s: FocusState): string {
-	const when = (iso: string | null) => (iso ? new Date(iso).toTimeString().slice(0, 5) : "?");
+	const when = (iso: string | null) => (iso ? clockTime(iso) : "?");
 	const st = s.worker.status();
 	const lines = [
 		`now: ${describeHolder(s.deviceHolder, st.running?.origin)}`,

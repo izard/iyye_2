@@ -12,6 +12,7 @@
  * evidence: the owner's word).
  */
 
+import { localDay } from "../local-time.ts";
 import type { Db } from "../state/db.ts";
 
 export type Outcome =
@@ -48,11 +49,6 @@ export type WithheldReason =
 	| "another initiative job"
 	| "higher priority"
 	| "asleep";
-
-function localDay(at: Date): string {
-	const p = (n: number) => String(n).padStart(2, "0");
-	return `${at.getFullYear()}-${p(at.getMonth() + 1)}-${p(at.getDate())}`;
-}
 
 export function recordEvent(
 	db: Db,

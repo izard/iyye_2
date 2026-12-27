@@ -20,6 +20,7 @@
 
 import { IdleLoop } from "../decisions/idle.ts";
 import type { Logger } from "../log.ts";
+import { completeOnce } from "../models/complete.ts";
 import type { ModelLease, OpResult } from "../models/manager.ts";
 import type { Db } from "../state/db.ts";
 import { extractionInput, extractionPrompt, type KnownPerson, parseFacts, processFacts } from "./extract.ts";
@@ -37,39 +38,16 @@ export function routerComplete(
 	maxTokens = 1200,
 	opts: { repeatPenalty?: number } = {},
 ): Complete {
-	return async (model, system, user, signal) => {
-		const base = typeof routerUrl === "string" ? routerUrl : routerUrl(model);
-		const res = await fetch(`${base}/v1/chat/completions`, {
-			method: "POST",
-			headers: { "content-type": "application/json" },
-			body: JSON.stringify({
-				model,
-				stream: false,
-				max_tokens: maxTokens,
-				temperature: 0,
-				...(opts.repeatPenalty !== undefined ? { repeat_penalty: opts.repeatPenalty } : {}),
-				chat_template_kwargs: { enable_thinking: false },
-				messages: [
-					{ role: "system", content: system },
-					{ role: "user", content: user },
-				],
-			}),
-			signal: AbortSignal.any([signal, AbortSignal.timeout(600_000)]), // a hang detector, not a latency budget
+	return async (model, system, user, signal) =>
+		completeOnce(typeof routerUrl === "string" ? routerUrl : routerUrl(model), {
+			model,
+			system,
+			user,
+			maxTokens,
+			temperature: 0,
+			repeatPenalty: opts.repeatPenalty,
+			signal,
 		});
-		if (!res.ok) throw new Error(`the model answered HTTP ${res.status}`);
-		const body = (await res.json()) as { choices?: { message?: { content?: unknown }; finish_reason?: unknown }[] };
-		const choice = Array.isArray(body.choices) ? body.choices[0] : undefined;
-		// Cut off at max_tokens: what arrived is not the answer (2026-10-10 review: a partial JSON line read as
-		// a complete extraction). A failure, so the caller tries again or gives up, never uses half an answer.
-		if (choice?.finish_reason === "length") throw new Error(`the answer was cut off at ${maxTokens} tokens`);
-		// Only a finished answer with text counts: a body without one (`{}`) is no answer, never an empty one.
-		if (!choice || typeof choice.message?.content !== "string")
-			throw new Error("the model's response had no answer text");
-		// Only "stop" says the answer is finished (2026-10-10 review): a missing marker is no proof of it.
-		if (choice.finish_reason !== "stop")
-			throw new Error(`the answer ended with ${JSON.stringify(choice.finish_reason ?? null)}, not "stop"`);
-		return choice.message.content;
-	};
 }
 
 /**

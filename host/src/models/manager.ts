@@ -20,6 +20,7 @@
 import { readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import type { Logger } from "../log.ts";
+import { sleep } from "../process/supervised.ts";
 import type { Db } from "../state/db.ts";
 import {
 	abandonRunningModelOps,
@@ -892,10 +893,6 @@ export class ModelManager {
 	private iso(): string {
 		return this.d.now().toISOString();
 	}
-}
-
-function sleep(ms: number): Promise<void> {
-	return new Promise((r) => setTimeout(r, ms));
 }
 
 /**

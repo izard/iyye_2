@@ -15,6 +15,7 @@ import { test } from "node:test";
 import { Character } from "../src/character/character.ts";
 import { DeviceSlot } from "../src/kernel/device.ts";
 import { Scheduler } from "../src/kernel/scheduler.ts";
+import { localStamp } from "../src/local-time.ts";
 import type { ActionRow } from "../src/outbox/outbox.ts";
 import { type Db, migrate, openDb } from "../src/state/db.ts";
 import { type EventRow, getEvent } from "../src/state/events.ts";
@@ -113,7 +114,7 @@ test("off by default; the owner turns surfaces on and off, recorded with who and
 	assert.match(v.report(), /your linked Telegram accounts: off\n {2}contacts on Telegram: off/);
 	assert.match(
 		v.command(["on", "contacts"], "owner_web"),
-		/contacts on Telegram: on \(set by owner_web, 2026-10-11 12:00 UTC\)/,
+		new RegExp(`contacts on Telegram: on \\(set by owner_web, ${localStamp("2026-10-11T12:00:00.000Z")}\\)`),
 	);
 	assert.match(v.command(["on", "nobody"], "owner_web"), /^usage/);
 	assert.match(v.command(["off", "all"], "owner_terminal"), /contacts on Telegram: off \(set by owner_terminal/);

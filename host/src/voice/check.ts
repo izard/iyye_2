@@ -33,6 +33,8 @@
  * once, then the host puts the segments back.
  */
 
+import { escapeRe } from "../text.ts";
+
 export type SegmentKind = "url" | "email" | "mention" | "path" | "hash" | "quote" | "number" | "date" | "name";
 
 export interface Segment {
@@ -238,10 +240,6 @@ function sentenceStart(text: string, at: number): boolean {
 	return (
 		before === "" || /[.!?:\n•·]$|^\s*\d+[.)]$/u.test(before) || /\n\s*(?:[-*•]|\d+[.)])?$/u.test(text.slice(0, at))
 	);
-}
-
-function escapeRe(s: string): string {
-	return s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
 }
 
 /** A segment as compared: numbers without grouping spaces, dates by what they name, names case-insensitively and without a possessive, the rest exactly. */

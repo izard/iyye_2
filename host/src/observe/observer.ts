@@ -19,6 +19,7 @@
 
 import { createHash } from "node:crypto";
 import type { ImportanceResult } from "../decisions/observation-importance.ts";
+import { clockTime, startOfDay } from "../local-time.ts";
 import type { Logger } from "../log.ts";
 import type { Db } from "../state/db.ts";
 import { getKv, setKv } from "../state/kv.ts";
@@ -146,7 +147,7 @@ export class Observer {
 			lines.push(
 				`  ${d.name} — ${on.has(d.name) ? "enabled" : "disabled"} · every ${Math.round(d.stalenessMs / 3_600_000)} h · ${d.description}` +
 					(last
-						? `\n    last look ${hhmm(last.at)}${last.change_text ? `: ${last.change_text}` : ": no change"}${last.finding ? " (finding)" : ""}`
+						? `\n    last look ${clockTime(last.at)}${last.change_text ? `: ${last.change_text}` : ": no change"}${last.finding ? " (finding)" : ""}`
 						: "\n    not looked at yet"),
 			);
 		}
@@ -254,12 +255,10 @@ export class Observer {
 	}
 
 	private findingsToday(): number {
-		const start = new Date(this.d.now());
-		start.setHours(0, 0, 0, 0);
 		return (
 			this.d.db
 				.prepare("SELECT count(*) AS n FROM observations WHERE notified_at >= ? AND notified_at NOT LIKE 'cap:%'")
-				.get(start.toISOString()) as { n: number }
+				.get(startOfDay(this.d.now())) as { n: number }
 		).n;
 	}
 
@@ -268,8 +267,4 @@ export class Observer {
 			.prepare("SELECT * FROM observations WHERE domain = ? ORDER BY at DESC, rowid DESC LIMIT 1")
 			.get(domain) as ObservationRow | undefined;
 	}
-}
-
-function hhmm(iso: string): string {
-	return new Date(iso).toTimeString().slice(0, 5);
 }

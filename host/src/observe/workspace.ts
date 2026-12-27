@@ -9,10 +9,10 @@
  * and observed; nothing writes code to it yet.
  */
 
-import { execFileSync } from "node:child_process";
 import { existsSync, mkdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import type { Logger } from "../log.ts";
+import { gitIn } from "../process/git.ts";
 
 const README = `# Iyye's workspace
 
@@ -24,19 +24,14 @@ with the job and evidence that produced them in the message.
 export function ensureWorkspace(dir: string, log: Logger): boolean {
 	if (existsSync(join(dir, ".git"))) return false;
 	mkdirSync(dir, { recursive: true });
-	const git = (...args: string[]) =>
-		execFileSync("git", ["-C", dir, ...args], {
-			encoding: "utf8",
-			timeout: 10_000,
-			env: {
-				PATH: "/usr/bin:/bin:/usr/local/bin:/opt/homebrew/bin",
-				HOME: dir,
-				GIT_AUTHOR_NAME: "Iyye",
-				GIT_AUTHOR_EMAIL: "iyye@localhost",
-				GIT_COMMITTER_NAME: "Iyye",
-				GIT_COMMITTER_EMAIL: "iyye@localhost",
-			},
-		});
+	const git = gitIn(dir, {
+		env: {
+			GIT_AUTHOR_NAME: "Iyye",
+			GIT_AUTHOR_EMAIL: "iyye@localhost",
+			GIT_COMMITTER_NAME: "Iyye",
+			GIT_COMMITTER_EMAIL: "iyye@localhost",
+		},
+	});
 	git("init", "-q");
 	writeFileSync(join(dir, "README.md"), README);
 	git("add", "README.md");

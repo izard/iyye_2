@@ -16,10 +16,10 @@
  *   refuses `.git` and likely secrets, and returns at most 4000 characters.
  */
 
-import { execFileSync } from "node:child_process";
 import { existsSync, readdirSync, readFileSync, realpathSync, statSync } from "node:fs";
 import { basename, isAbsolute, join, relative, resolve, sep } from "node:path";
 import { Type } from "typebox";
+import { gitIn } from "../process/git.ts";
 import type { IyyeTool, Toolkit } from "./broker.ts";
 
 const MAX = 4000;
@@ -28,13 +28,7 @@ const SECRET = /(^|\/)(\.env[^/]*|.*\.(pem|key|p12|pfx)|id_[a-z0-9]+|secrets?(\/
 export function projectToolkit(repos: Record<string, string>): Toolkit {
 	const names = Object.keys(repos);
 	const repoParam = Type.Union(names.map((n) => Type.Literal(n)));
-	const git = (repo: string, ...args: string[]) =>
-		execFileSync("git", ["-C", repos[repo]!, ...args], {
-			encoding: "utf8",
-			timeout: 10_000,
-			maxBuffer: 2_000_000,
-			env: { PATH: "/usr/bin:/bin:/usr/local/bin:/opt/homebrew/bin", HOME: repos[repo]! },
-		});
+	const git = (repo: string, ...args: string[]) => gitIn(repos[repo]!, { maxBuffer: 2_000_000 })(...args);
 	const known = (repo: string): string | null =>
 		repos[repo] && existsSync(join(repos[repo]!, ".git")) ? null : `no repository named ${JSON.stringify(repo)}`;
 	const clip = (s: string) => (s.length > MAX ? `${s.slice(0, MAX)}\n… (cut at ${MAX} characters)` : s);

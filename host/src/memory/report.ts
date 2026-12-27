@@ -3,6 +3,7 @@
 
 /** The owner's `/memory` report (plan 0.002 §3.5): day/night, STM by conversation, failures, LTM. */
 
+import { localStamp } from "../local-time.ts";
 import { getContact } from "../state/contacts.ts";
 import type { Db } from "../state/db.ts";
 import { stmCounts } from "../state/stm.ts";
@@ -17,7 +18,7 @@ export interface ReportState {
 }
 
 export function memoryReport(db: Db, s: ReportState): string {
-	const when = (iso: string | null) => (iso ? iso.slice(0, 16).replace("T", " ") : "never");
+	const when = (iso: string | null) => (iso ? localStamp(iso) : "never");
 	const lines = [
 		`${s.mode.replace("_", " ")}, day ${s.day} · last night: ${when(s.lastNight)}`,
 		`long-term memory: ${s.ltm}`,

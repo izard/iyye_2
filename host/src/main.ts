@@ -78,6 +78,7 @@ import { SPEAKER_PERSON } from "./memory/provenance.ts";
 import { memoryReport } from "./memory/report.ts";
 import { MemoryService } from "./memory/service.ts";
 import { RouterClient } from "./models/client.ts";
+import { completeOnce } from "./models/complete.ts";
 import { ModelManager } from "./models/manager.ts";
 import { systemMemoryProbe } from "./models/memory.ts";
 import { loadRegistry, RegistryError } from "./models/registry.ts";
@@ -840,26 +841,8 @@ async function main(): Promise<number> {
 					complete: async (system, user) => {
 						const out = await memoryGate.run(
 							"day-summary",
-							async (model) => {
-								const res = await fetch(`${router.url}/v1/chat/completions`, {
-									method: "POST",
-									headers: { "content-type": "application/json" },
-									body: JSON.stringify({
-										model,
-										stream: false,
-										max_tokens: 400,
-										chat_template_kwargs: { enable_thinking: false },
-										messages: [
-											{ role: "system", content: system },
-											{ role: "user", content: user },
-										],
-									}),
-									signal: AbortSignal.timeout(600_000), // a hang detector, not a latency budget
-								});
-								if (!res.ok) return null;
-								const body = (await res.json()) as { choices?: { message?: { content?: string } }[] };
-								return body.choices?.[0]?.message?.content ?? null;
-							},
+							// A summary cut off at its limit throws: the digest is sent instead, never half a note.
+							(model) => completeOnce(router.url, { model, system, user, maxTokens: 400 }),
 							{ thinking: false },
 						);
 						return out.ok ? out.value : null;

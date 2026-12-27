@@ -32,6 +32,7 @@
  */
 
 import type { FactRelation } from "../decisions/fact-relation.ts";
+import { localStamp } from "../local-time.ts";
 import type { Logger } from "../log.ts";
 import type { HindsightClient } from "../memory/hindsight.ts";
 import { getContact, OWNER_CONTACT_ID } from "../state/contacts.ts";
@@ -197,7 +198,7 @@ export class FactsCommand {
 		const lines = [this.describe(b).split("\n")[0]!];
 		for (const e of evidenceOf(db, b.id)) {
 			lines.push(
-				`  ${e.sign > 0 ? "supports" : "contradicts"} · ${this.who(e.source)} · ${e.relation} · weight ${e.weight}${e.effective_at ? ` · from ${e.effective_at.slice(0, 10)}${e.effective_known ? "" : " (approximate)"}` : ""} · said ${(e.said_at ?? e.at).slice(0, 16).replace("T", " ")}`,
+				`  ${e.sign > 0 ? "supports" : "contradicts"} · ${this.who(e.source)} · ${e.relation} · weight ${e.weight}${e.effective_at ? ` · from ${e.effective_at.slice(0, 10)}${e.effective_known ? "" : " (approximate)"}` : ""} · said ${localStamp(e.said_at ?? e.at)}`,
 			);
 			if (!e.stm_fact_id) {
 				lines.push("      your own word (/facts correct or confirm)");
@@ -219,10 +220,7 @@ export class FactsCommand {
 			}
 			lines.push(`      quote: ${JSON.stringify(f.quote.slice(0, 200))} (${f.modality}, ${f.scope})`);
 			const ev = getEvent(db, f.event_id);
-			if (ev)
-				lines.push(
-					`      message ${f.event_id.slice(0, 8)} on ${ev.channel}, ${ev.received_at.slice(0, 16).replace("T", " ")}`,
-				);
+			if (ev) lines.push(`      message ${f.event_id.slice(0, 8)} on ${ev.channel}, ${localStamp(ev.received_at)}`);
 			if (f.tool_call_id) {
 				const t = db
 					.prepare("SELECT tool, started_at, result, result_hash FROM tool_calls WHERE id = ?")
@@ -231,7 +229,7 @@ export class FactsCommand {
 					| undefined;
 				lines.push(
 					t
-						? `      ${f.cited ? "cited" : "taken from (another model's answer: no observation weight)"}: ${t.tool} at ${t.started_at.slice(0, 16).replace("T", " ")}${t.result_hash ? `, result ${t.result_hash.slice(0, 12)}` : ""}: ${JSON.stringify((t.result ?? "").replace(/\s+/g, " ").slice(0, 160))}`
+						? `      ${f.cited ? "cited" : "taken from (another model's answer: no observation weight)"}: ${t.tool} at ${localStamp(t.started_at)}${t.result_hash ? `, result ${t.result_hash.slice(0, 12)}` : ""}: ${JSON.stringify((t.result ?? "").replace(/\s+/g, " ").slice(0, 160))}`
 						: "      its tool result is gone",
 				);
 			} else if (f.modality === "told_by_iyye")

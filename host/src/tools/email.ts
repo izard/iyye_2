@@ -24,6 +24,7 @@
  */
 
 import { Type } from "typebox";
+import { startOfDay } from "../local-time.ts";
 import { type Outbox, viaOf } from "../outbox/outbox.ts";
 import { getContact, OWNER_CONTACT_ID, resolvePerson, scopeFor } from "../state/contacts.ts";
 import type { Db } from "../state/db.ts";
@@ -226,10 +227,4 @@ function recipient(db: Db, to: string, who: Asker): Recipient | string {
 		return `Not sent: Iyye has no email address for ${name}. ${who.kind === "owner" ? `Add one with /person email ${p.kind === "owner" ? "me" : JSON.stringify(p.display_name)} <address>, or write the address in your message.` : "Ask for the address and have them write it in their message."}`;
 	// A stored address is the owner's record: a contact's conversation names the person, never the address.
 	return { address, personId: p.id, scope: scopeFor(p), label: who.kind === "owner" ? `${name} <${address}>` : name };
-}
-
-function startOfDay(d: Date): string {
-	const s = new Date(d);
-	s.setHours(0, 0, 0, 0);
-	return s.toISOString();
 }

@@ -25,6 +25,7 @@
 
 import { createHash } from "node:crypto";
 import { privateTextReason } from "../facts/extract.ts";
+import { mentionsAny } from "../memory/mentions.ts";
 import type { Db } from "../state/db.ts";
 import { maskFixed } from "./check.ts";
 
@@ -133,7 +134,7 @@ export function exportVoice(db: Db, names: readonly string[]): VoiceExport {
 			continue;
 		}
 		const both = `${r.masked}\n${output}`;
-		const named = known.find((n) => new RegExp(`(?<![\\p{L}\\d])${escapeRe(n)}(?![\\p{L}\\d])`, "iu").test(both));
+		const named = known.find((n) => mentionsAny(both, [n]));
 		if (named) {
 			drop("names a person");
 			continue;
@@ -183,8 +184,4 @@ export function remask(text: string, segments: readonly string[], names: readonl
 		out = out.replace(`⟦${i + 1}⟧`, `⟦#${idx + 1}⟧`);
 	}
 	return out.replace(/⟦#(\d+)⟧/g, "⟦$1⟧");
-}
-
-function escapeRe(s: string): string {
-	return s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
 }

@@ -27,6 +27,7 @@
 
 import { readFileSync, renameSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
+import { localStamp } from "../local-time.ts";
 import type { Db } from "../state/db.ts";
 import { getKv, setKv } from "../state/kv.ts";
 import {
@@ -292,7 +293,7 @@ export class Character {
 			`${v.source === "default" ? "default" : v.source === "owner" ? "yours" : "learned"}, since ${v.since.slice(0, 10)}`;
 		const frozen = this.frozen();
 		return [
-			`character: revision ${r.rev} (${r.kind}, ${r.created_at.slice(0, 16).replace("T", " ")} UTC)${frozen ? `, frozen by ${frozen.by} since ${frozen.at.slice(0, 10)}` : ""}`,
+			`character: revision ${r.rev} (${r.kind}, ${localStamp(r.created_at)})${frozen ? `, frozen by ${frozen.by} since ${frozen.at.slice(0, 10)}` : ""}`,
 			"temperament (scales how readily Iyye investigates, proposes and writes, within the kernel's limits; not yet applied):",
 			...TEMPERAMENTS.map((t) => `  ${t}: ${s.temperament[t].value!.toFixed(2)} (${since(s.temperament[t])})`),
 			"style (only for the voice, never in the chat model's prompt; not yet used):",
@@ -320,7 +321,7 @@ export class Character {
 		for (const { rev } of rows) {
 			const r = this.revision(rev)!;
 			const parent = r.parent_rev === null ? null : this.revision(r.parent_rev);
-			const head = `revision ${r.rev}${r.rev === active ? " (active)" : ""}: ${r.kind} by ${r.by}, ${r.created_at.slice(0, 16).replace("T", " ")} UTC${r.note ? ` — ${r.note}` : ""}`;
+			const head = `revision ${r.rev}${r.rev === active ? " (active)" : ""}: ${r.kind} by ${r.by}, ${localStamp(r.created_at)}${r.note ? ` — ${r.note}` : ""}`;
 			out.push(head);
 			if (!parent) {
 				out.push("  the starting character: temperament 1.00, style unset");

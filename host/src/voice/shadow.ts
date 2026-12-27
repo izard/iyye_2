@@ -42,6 +42,7 @@ import { type ControlValue, VOICE_PRESET_DEFS } from "../character/policy.ts";
 import type { DecisionClient, NoulQuestion, Role } from "../decisions/client.ts";
 import { IdleLoop } from "../decisions/idle.ts";
 import type { Logger } from "../log.ts";
+import { mentionPattern } from "../memory/mentions.ts";
 import type { ModelLease, OpResult } from "../models/manager.ts";
 import { type Contact, getContact, resolvePerson } from "../state/contacts.ts";
 import type { Db } from "../state/db.ts";
@@ -600,10 +601,7 @@ export function forgetVoice(
 ): void {
 	setKv(db, FORGET_EPOCH_KEY, `${at}:${crypto.randomUUID()}`, at);
 	// Whole words only: a short name ("Al") must not match inside other words and forget unrelated samples.
-	const named = names
-		.map((n) => n.trim())
-		.filter((n) => n.length >= 2)
-		.map((n) => new RegExp(`(?<![\\p{L}\\d])${n.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}(?![\\p{L}\\d])`, "iu"));
+	const named = mentionPattern(names.filter((n) => n.trim().length >= 2));
 	const ids = (
 		db
 			.prepare("SELECT id, scope, person_id, original, candidate FROM voice_samples WHERE status != 'forgotten'")
@@ -619,7 +617,7 @@ export function forgetVoice(
 			(v) =>
 				(v.scope !== null && scopes.includes(v.scope)) ||
 				(v.person_id !== null && personIds.includes(v.person_id)) ||
-				named.some((re) => re.test(`${v.original}\n${v.candidate ?? ""}`)),
+				named?.test(`${v.original}\n${v.candidate ?? ""}`),
 		)
 		.map((v) => v.id);
 	for (const id of ids) {

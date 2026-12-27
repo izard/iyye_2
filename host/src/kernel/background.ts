@@ -28,6 +28,7 @@ import { IdleLoop } from "../decisions/idle.ts";
 import { HOST_NOTE_PREFIX } from "../integration/pi/context.ts";
 import type { TurnRequest } from "../integration/pi/sessions.ts";
 import type { TurnResult } from "../integration/pi/turn.ts";
+import { clockTime } from "../local-time.ts";
 import type { Logger } from "../log.ts";
 import type { ModelLease, OpResult } from "../models/manager.ts";
 import {
@@ -327,7 +328,7 @@ export class BackgroundWorker {
 		const now = this.d.now().getTime();
 		const last = this.lastChatActivity();
 		if (!opts.remote && last !== null && now - last < this.d.quietMs) {
-			return `a conversation was active; background work may start at ${hhmm(new Date(last + this.d.quietMs))}`;
+			return `a conversation was active; background work may start at ${clockTime(new Date(last + this.d.quietMs))}`;
 		}
 		if (now - this.lastStepEnd < this.d.gapMs) return "spacing steps";
 		return null;
@@ -359,8 +360,4 @@ export class BackgroundWorker {
 	private iso(): string {
 		return this.d.now().toISOString();
 	}
-}
-
-function hhmm(d: Date): string {
-	return d.toTimeString().slice(0, 5);
 }

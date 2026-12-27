@@ -23,6 +23,7 @@
 
 import { docsFor, MAX_ATTEMPTS } from "../facts/store.ts";
 import type { Logger } from "../log.ts";
+import { sleep } from "../process/supervised.ts";
 import { getContact } from "../state/contacts.ts";
 import type { Db } from "../state/db.ts";
 import { getEvent } from "../state/events.ts";
@@ -463,8 +464,4 @@ export class NightWork {
 /** Hindsight is up but cannot work (its database, or the pass-through to the model, is down): not the episode's fault. */
 function isOutage(err: HindsightError): boolean {
 	return err.status === 502 || err.status === 503 || err.status === 504;
-}
-
-function sleep(ms: number): Promise<void> {
-	return new Promise((r) => setTimeout(r, ms));
 }

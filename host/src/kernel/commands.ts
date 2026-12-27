@@ -8,6 +8,7 @@
  * that looks like a command is ordinary dialogue and never reaches here.
  */
 
+import { localStamp } from "../local-time.ts";
 import type { ModelManager } from "../models/manager.ts";
 import {
 	accountsOf,
@@ -478,8 +479,7 @@ function usage(u: string): CommandResult {
 
 function renderContacts(db: Db): string {
 	const contacts = listContacts(db);
-	const when = (c: ContactSummary) =>
-		c.last_seen ? ` · last message ${c.last_seen.slice(0, 16).replace("T", " ")}` : "";
+	const when = (c: ContactSummary) => (c.last_seen ? ` · last message ${localStamp(c.last_seen)}` : "");
 	const account = (c: ContactSummary) =>
 		`${c.display_name} (${c.bindings ?? "no channel"} · id ${c.id.slice(0, 8)}${when(c)})`;
 	const lines: string[] = [];

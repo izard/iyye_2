@@ -3,6 +3,7 @@
 
 /** Email addresses the owner stored and mails Iyye sent (plan 0.014, migration 041). */
 
+import { localStamp } from "../local-time.ts";
 import type { Db } from "./db.ts";
 
 export interface SentEmail {
@@ -123,7 +124,7 @@ export function emailReportLines(db: Db, limit = 20): string[] {
 				r.requested_by === "owner"
 					? `asked by you in the ${r.requested_via}`
 					: `asked by ${JSON.stringify((r.requester ?? "a contact").slice(0, 64))} ${r.requested_via === "email" ? "by" : "on"} ${r.requested_via}`;
-			return `  ${r.created_at.slice(0, 16).replace("T", " ")} to ${to} (${asked}) · ${r.state ?? "not sent"} · ${JSON.stringify(r.subject.slice(0, 80))}`;
+			return `  ${localStamp(r.created_at)} to ${to} (${asked}) · ${r.state ?? "not sent"} · ${JSON.stringify(r.subject.slice(0, 80))}`;
 		}),
 	];
 }

@@ -15,6 +15,7 @@ import { currentOf, getBelief, mergeFact } from "../src/facts/beliefs.ts";
 import { FactsCommand } from "../src/facts/commands.ts";
 import { type BeliefReader, visibleEvidence } from "../src/facts/disclosure.ts";
 import { factsIntegrity, recordExtractionFailure, type StmFact } from "../src/facts/store.ts";
+import { localStamp } from "../src/local-time.ts";
 import { silentLogger } from "../src/log.ts";
 import { MemoryControl } from "../src/memory/control.ts";
 import { getContact } from "../src/state/contacts.ts";
@@ -166,7 +167,9 @@ test("the integrity gate: one fixed scenario, every figure checked after every s
 	const why = await cmd.command(["why", cited.beliefId!.slice(0, 8)], "owner_web");
 	assert.match(
 		why,
-		/cited: web_search at 2026-10-10 12:00, result abc123: "Bunin was awarded the Nobel Prize in 1933\."/,
+		new RegExp(
+			`cited: web_search at ${localStamp(NOW.toISOString())}, result abc123: "Bunin was awarded the Nobel Prize in 1933\\."`,
+		),
 	);
 	assert.match(why, /Traced means where a claim came from, not that it is true\./);
 

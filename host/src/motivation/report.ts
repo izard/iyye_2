@@ -21,6 +21,7 @@
 
 import { createHash } from "node:crypto";
 import { readFileSync } from "node:fs";
+import { localStamp } from "../local-time.ts";
 import type { Db } from "../state/db.ts";
 import { getKv, setKv } from "../state/kv.ts";
 import type { InitiativeLedger } from "./budget.ts";
@@ -180,7 +181,7 @@ export function motivationReport(
 	const head = o.days
 		? `the last ${o.days} day(s)`
 		: trial
-			? `trial period since ${trial.start.slice(0, 16).replace("T", " ")} (behaviour ${trial.fingerprint})`
+			? `trial period since ${localStamp(trial.start)} (behaviour ${trial.fingerprint})`
 			: "all records";
 	const lines = [`initiative, ${head}:`];
 	const fmt = (r: Record<string, number>) =>
@@ -240,7 +241,7 @@ function actedList(db: Db, since: string, limit = 20): string[] {
 			.slice(0, limit)
 			.map(
 				(r) =>
-					`  ${r.id.slice(0, 8)} ${r.at.slice(0, 16).replace("T", " ")} ${(r.motivation ?? "curiosity").replace("_", "-")} · ${r.action_kind ?? "investigate"} — ${r.outcome ?? r.status} · ${r.judged === "useful" ? "useful" : r.judged === "not_useful" ? "not useful" : "not judged yet"}\n    ${(r.evidence_text ?? "").replace(/\s+/g, " ").slice(0, 120)}`,
+					`  ${r.id.slice(0, 8)} ${localStamp(r.at)} ${(r.motivation ?? "curiosity").replace("_", "-")} · ${r.action_kind ?? "investigate"} — ${r.outcome ?? r.status} · ${r.judged === "useful" ? "useful" : r.judged === "not_useful" ? "not useful" : "not judged yet"}\n    ${(r.evidence_text ?? "").replace(/\s+/g, " ").slice(0, 120)}`,
 			),
 	];
 }
@@ -263,7 +264,7 @@ export function traceOpportunity(db: Db, ref: string): string {
 	const device = db
 		.prepare("SELECT at, source, machine, ms, kept FROM initiative_device WHERE opportunity_id = ? ORDER BY at")
 		.all(f.id) as { at: string; source: string; machine: string; ms: number; kept: number }[];
-	const t = (iso: string) => iso.slice(0, 16).replace("T", " ");
+	const t = (iso: string) => localStamp(iso);
 	return [
 		`${String(o.id).slice(0, 8)} ${o.motivation ?? "curiosity"} · ${o.action_kind ?? "investigate"} — ${o.status}${o.outcome ? `, ${o.outcome}${o.credited ? " (credited)" : ""}` : ""}`,
 		`  cluster ${o.cluster}; signal ${o.signal_kind ?? "finding"}; opened ${t(String(o.created_at))}`,

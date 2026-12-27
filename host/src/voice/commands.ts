@@ -19,6 +19,7 @@
 
 import { easeWord, energyWord, engagementWord } from "../character/mood.ts";
 import { isControlValue } from "../character/policy.ts";
+import { localStamp } from "../local-time.ts";
 import type { Db } from "../state/db.ts";
 import { voiceProblem } from "./check.ts";
 import { experimentKey, getExperiment, setExperiment } from "./shadow.ts";
@@ -131,7 +132,7 @@ export class VoiceCommands {
 		if (args.length === 0) {
 			const x = getExperiment(this.d.db);
 			return x
-				? `voice experiment: ${experimentKey(x)} (set by ${x.by}, ${x.at.slice(0, 16).replace("T", " ")} UTC)`
+				? `voice experiment: ${experimentKey(x)} (set by ${x.by}, ${localStamp(x.at)})`
 				: "no voice experiment";
 		}
 		if (
@@ -162,7 +163,7 @@ export class VoiceCommands {
 					| undefined)
 			: undefined;
 		const lines = [
-			`voice sample ${s.id.slice(0, 8)} (${s.split}${s.split === "eval" ? ", sealed evaluation set" : ""}; ${s.model}, configuration ${s.prompt_version}${s.experiment_json ? " (an experiment, never sent)" : ""}; to ${audienceWord(s.audience)}, ${s.lang}; ${s.created_at.slice(0, 16).replace("T", " ")} UTC; character revision ${s.character_rev ?? "—"}${mood ? `; mood: energy ${energyWord(mood.energy)}, ${easeWord(mood.ease)}, ${engagementWord(mood.engagement)}` : ""})`,
+			`voice sample ${s.id.slice(0, 8)} (${s.split}${s.split === "eval" ? ", sealed evaluation set" : ""}; ${s.model}, configuration ${s.prompt_version}${s.experiment_json ? " (an experiment, never sent)" : ""}; to ${audienceWord(s.audience)}, ${s.lang}; ${localStamp(s.created_at)}; character revision ${s.character_rev ?? "—"}${mood ? `; mood: energy ${energyWord(mood.energy)}, ${easeWord(mood.ease)}, ${engagementWord(mood.engagement)}` : ""})`,
 			s.acting && s.delivered ? "the original (not sent):" : "delivered (as written):",
 			indent(s.original),
 			s.acting && s.delivered ? "rephrased (sent instead of the original):" : "rephrased (never sent):",

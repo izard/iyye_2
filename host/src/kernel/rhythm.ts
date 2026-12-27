@@ -29,6 +29,7 @@
  * - The mode is persisted: after a restart an unfinished night resumes.
  */
 
+import { clockTime, localDay } from "../local-time.ts";
 import type { Logger } from "../log.ts";
 import type { NightOutcome } from "../memory/night.ts";
 import type { Db } from "../state/db.ts";
@@ -561,11 +562,7 @@ export function nextWindowStart(now: Date, w: RestWindow): Date {
 
 /** Local time, with the date when it is not today. */
 function clock(d: Date, now: Date): string {
-	const two = (n: number) => String(n).padStart(2, "0");
-	const hm = `${two(d.getHours())}:${two(d.getMinutes())}`;
-	return d.toDateString() === now.toDateString()
-		? hm
-		: `${d.getFullYear()}-${two(d.getMonth() + 1)}-${two(d.getDate())} ${hm}`;
+	return d.toDateString() === now.toDateString() ? clockTime(d) : `${localDay(d)} ${clockTime(d)}`;
 }
 
 function doing(mode: Mode, holder: string | null): string {

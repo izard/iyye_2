@@ -28,11 +28,13 @@
  */
 
 import { createHash } from "node:crypto";
+import { localStamp } from "../local-time.ts";
 import type { Logger } from "../log.ts";
 import { cardSummary, personCard } from "../people/card.ts";
 import { accountsOf, findContacts, getContact, OWNER_CONTACT_ID, resolvePerson } from "../state/contacts.ts";
 import type { Db } from "../state/db.ts";
 import { recordIyyeEntry } from "../state/stm.ts";
+import { escapeRe } from "../text.ts";
 import {
 	type Exec,
 	execAsync,
@@ -199,7 +201,7 @@ export function relationIn(name: string, facts: readonly string[]): string | nul
 	for (const fact of facts) {
 		for (const sentence of fact.split(/[.;!?]/)) {
 			const t = sentence.toLowerCase();
-			const at = t.search(new RegExp(`(^|[^\\p{L}])${n.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}([^\\p{L}]|$)`, "u"));
+			const at = t.search(new RegExp(`(^|[^\\p{L}])${escapeRe(n)}([^\\p{L}]|$)`, "u"));
 			if (at < 0) continue;
 			const before = t.slice(Math.max(0, at - 40), at);
 			let best: { word: string; pos: number } | null = null;
@@ -725,7 +727,7 @@ export class SelfModel {
 				? `relation of ${getContact(this.d.db, r.field.slice(9))?.display_name ?? "?"}`
 				: r.field;
 			out.push(
-				`    ${field} = ${r.value_json.slice(0, 120)} · ${r.source}${r.source_ref ? ` (${r.source_ref})` : ""}, ${r.observed_at.slice(0, 16).replace("T", " ")}`,
+				`    ${field} = ${r.value_json.slice(0, 120)} · ${r.source}${r.source_ref ? ` (${r.source_ref})` : ""}, ${localStamp(r.observed_at)}`,
 			);
 		}
 		const gaps = this.gaps();

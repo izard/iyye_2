@@ -17,3 +17,12 @@ test("mentionsAny: whole names in any case and script; a longer name or a word i
 	assert.ok(mentionsAny("say a.b now", ["a.b"]));
 	assert.ok(!mentionsAny("anything", []));
 });
+
+test("mentionsAny: Markdown around a name does not hide it from /forget; a digit beside it is another word", () => {
+	assert.ok(mentionsAny("I asked _Julia_ and **Julia**", ["julia"]));
+	assert.ok(mentionsAny("dinner with Alex\nKomarov", ["Alex  Komarov "]));
+	assert.ok(mentionsAny("Al called", ["al"]) && !mentionsAny("Also, he called", ["al"]));
+	assert.ok(!mentionsAny("julia2 logged in", ["julia"]));
+	assert.ok(mentionsAny("C.J. (the tall one)", ["c.j."]));
+	assert.equal(mentionsAny("anything", ["", "  "]), false, "an empty name names nobody");
+});

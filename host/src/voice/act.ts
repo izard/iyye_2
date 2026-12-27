@@ -30,6 +30,7 @@
 
 import { type Character, type CharacterState, controlsOf } from "../character/character.ts";
 import { moodAt, moodHeader, recordMood } from "../character/mood.ts";
+import { localStamp } from "../local-time.ts";
 import type { Logger } from "../log.ts";
 import type { ModelLease, OpResult } from "../models/manager.ts";
 import { type Contact, getContact, resolvePerson } from "../state/contacts.ts";
@@ -121,7 +122,7 @@ export class VoiceActor {
 	report(): string {
 		const s = this.settings();
 		const line = (t: Surface, label: string) =>
-			`  ${label}: ${s[t]?.on ? "on" : "off"}${s[t] ? ` (set by ${s[t]!.by}, ${s[t]!.at.slice(0, 16).replace("T", " ")} UTC)` : ""}`;
+			`  ${label}: ${s[t]?.on ? "on" : "off"}${s[t] ? ` (set by ${s[t]!.by}, ${localStamp(s[t]!.at)})` : ""}`;
 		const sent = this.d.db
 			.prepare("SELECT count(*) AS n, sum(delivered) AS d FROM voice_samples WHERE acting = 1")
 			.get() as { n: number; d: number | null };

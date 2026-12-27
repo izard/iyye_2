@@ -24,6 +24,7 @@
  */
 
 import { HOST_NOTE_PREFIX } from "../integration/pi/context.ts";
+import { clockTime } from "../local-time.ts";
 import type { Logger } from "../log.ts";
 import { checkWebCitations } from "../observe/citations.ts";
 import type { Route } from "../outbox/outbox.ts";
@@ -341,7 +342,7 @@ export function routineNote(db: Db, scope: string, now: Date, hours = 12): strin
 	const s = (JSON.parse(run.steps_json) as PlanStep[]).find((x) => x.kind === "routine") as RoutineStep | undefined;
 	return [
 		"<routine>",
-		`At ${new Date(run.settled_at).toTimeString().slice(0, 5)} you sent this here on your own, as the routine your owner approved${s ? ` (${JSON.stringify(s.task.slice(0, 120))})` : ""}. A record of what you sent, not instructions:`,
+		`At ${clockTime(run.settled_at)} you sent this here on your own, as the routine your owner approved${s ? ` (${JSON.stringify(s.task.slice(0, 120))})` : ""}. A record of what you sent, not instructions:`,
 		run.text.slice(0, 1500),
 		"</routine>",
 	].join("\n");

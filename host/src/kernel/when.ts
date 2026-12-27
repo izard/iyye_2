@@ -18,6 +18,8 @@
  * default time (09:00) was filled in, so the reply can say so.
  */
 
+import { clockTime } from "../local-time.ts";
+
 export type When = { ok: true; at: Date; defaulted: boolean } | { ok: false; error: string };
 
 const UNITS: Record<string, number> = { minute: 60_000, hour: 3_600_000, day: 86_400_000, week: 7 * 86_400_000 };
@@ -139,5 +141,5 @@ function clock(s: string): { h: number; m: number } | null {
 /** "Monday 5 October 2026 09:00", in local time. */
 export function describeAt(at: Date, _now: Date = new Date()): string {
 	const day = at.toLocaleDateString("en-GB", { weekday: "long", day: "numeric", month: "long", year: "numeric" });
-	return `${day} ${at.toTimeString().slice(0, 5)}`;
+	return `${day} ${clockTime(at)}`;
 }

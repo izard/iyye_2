@@ -26,6 +26,8 @@
 
 import { evidenceOf, getBelief } from "../facts/beliefs.ts";
 import { beliefLine } from "../facts/disclosure.ts";
+import { localStamp, startOfDay } from "../local-time.ts";
+import { wordIn } from "../memory/mentions.ts";
 import {
 	accountsOf,
 	type Contact,
@@ -47,6 +49,7 @@ import {
 	type PersonNote,
 	setNoteVisibility,
 } from "../state/notes.ts";
+import { neutral } from "../text.ts";
 import { cardLines, personCard } from "./card.ts";
 
 const OWNER_READER = { principal: "owner" as const, personId: OWNER_CONTACT_ID, ownScopes: ["owner"], trusted: true };
@@ -232,7 +235,7 @@ export class People {
 		return [
 			`${p.display_name} — id ${short(p.id)} · ${p.trusted ? "trusted" : "not trusted"} · ${
 				bindings.length ? bindings.map((b) => `${b.channel}:${b.external_id}`).join(", ") : "no account yet"
-			}${email ? ` · email ${email}` : ""}${lastSeen ? ` · last message ${lastSeen.slice(0, 16).replace("T", " ")}` : ""}`,
+			}${email ? ` · email ${email}` : ""}${lastSeen ? ` · last message ${localStamp(lastSeen)}` : ""}`,
 			...(accounts.length > 1
 				? [
 						`accounts: ${accounts
@@ -316,12 +319,10 @@ export const newContactKey = (id: string) => `new-contact:${id}`;
 
 /** The notice for a new account, or null when there is none or today's allowance is used. */
 export function newContactNoticeToday(db: Db, contactId: string, now: Date): string | null {
-	const midnight = new Date(now);
-	midnight.setHours(0, 0, 0, 0);
 	const sent = (
 		db
 			.prepare("SELECT count(*) AS n FROM actions WHERE idempotency_key LIKE ? AND created_at >= ?")
-			.get(`notice:${newContactKey("")}%`, midnight.toISOString()) as { n: number }
+			.get(`notice:${newContactKey("")}%`, startOfDay(now)) as { n: number }
 	).n;
 	return sent < NEW_CONTACT_NOTICES_DAILY ? newContactNotice(db, contactId) : null;
 }
@@ -379,17 +380,3 @@ export function newContactNotice(db: Db, contactId: string): string | null {
 }
 
 /** A whole word (letters on neither side), case-insensitive. */
-function wordIn(word: string, text: string): boolean {
-	const t = text.toLowerCase();
-	const w = word.toLowerCase();
-	for (let i = t.indexOf(w); i >= 0; i = t.indexOf(w, i + 1)) {
-		const before = t[i - 1];
-		const after = t[i + w.length];
-		if ((!before || !/\p{L}/u.test(before)) && (!after || !/\p{L}/u.test(after))) return true;
-	}
-	return false;
-}
-
-function neutral(s: string): string {
-	return s.replace(/</g, "‹").replace(/>/g, "›");
-}

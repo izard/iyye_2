@@ -8,6 +8,7 @@
  * decision. An acting role's rows are journaled `acting` (plan 0.004 §3.4).
  */
 
+import { localStamp } from "../local-time.ts";
 import type { Db } from "../state/db.ts";
 import type { Role } from "./client.ts";
 import { INITIATIVE } from "./initiative.ts";
@@ -131,7 +132,7 @@ export function roleReport(db: Db, role: string, limit = 12): string {
 			.join(", ");
 		const outcome = r.outcome_json ? ` → ${r.outcome_json} (${r.outcome_source}, ${r.label_strength ?? "weak"})` : "";
 		lines.push(
-			`  ${r.id.slice(0, 8)} ${r.created_at.slice(0, 16).replace("T", " ")} ${r.scope ?? "-"} ${r.status}${r.status === "ok" ? `: ${ps}` : r.error ? `: ${r.error}` : ""}${outcome} · state ${r.state_hash.slice(0, 8)}: ${preview(r.state_json)}`,
+			`  ${r.id.slice(0, 8)} ${localStamp(r.created_at)} ${r.scope ?? "-"} ${r.status}${r.status === "ok" ? `: ${ps}` : r.error ? `: ${r.error}` : ""}${outcome} · state ${r.state_hash.slice(0, 8)}: ${preview(r.state_json)}`,
 		);
 	}
 	return lines.join("\n");
@@ -412,7 +413,7 @@ function selectionLines(rows: Row[], pending: number): string[] {
 				if (!on.has(kit)) harmful++;
 				const msg = (JSON.parse(r.state_json) as { message?: string }).message ?? "";
 				misses.push(
-					`  ${r.created_at.slice(0, 16).replace("T", " ")} ${kit} p=${v.p?.toFixed(2)}: ${msg.slice(0, 70).replace(/\s+/g, " ")}`,
+					`  ${localStamp(r.created_at)} ${kit} p=${v.p?.toFixed(2)}: ${msg.slice(0, 70).replace(/\s+/g, " ")}`,
 				);
 			}
 			if (needed && !on.has(kit)) {
@@ -491,7 +492,7 @@ function actingSelectionLines(rows: Row[]): string[] {
 			kit(k).asked++;
 			kit(k).kept++;
 		}
-		previous.set(r.scope ?? "", { kept: o.kept_out, at: r.created_at.slice(0, 16).replace("T", " "), message });
+		previous.set(r.scope ?? "", { kept: o.kept_out, at: localStamp(r.created_at), message });
 	}
 	const out = [`  acting (schema 2; kept out only below p ${INCLUDE_AT}, included when Kev cannot answer):`];
 	for (const [k, s] of per)

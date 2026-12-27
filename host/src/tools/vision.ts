@@ -24,10 +24,12 @@
 import { chmodSync, existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { Type } from "typebox";
 import { type ImageMime, imageMime } from "../channels/telegram/files.ts";
+import { startOfDay } from "../local-time.ts";
 import type { ModelLease, OpResult } from "../models/manager.ts";
 import { streamChat } from "../models/stream.ts";
 import type { Db } from "../state/db.ts";
 import { mediaPath } from "../state/media.ts";
+import { neutral } from "../text.ts";
 import { type IyyeTool, shorten, type Toolkit } from "./broker.ts";
 
 export const VISION_TOOLKIT = "vision";
@@ -195,17 +197,11 @@ async function loadImage(
 
 /** Looks in this conversation since local midnight that reached the model. */
 function looksToday(db: Db, scope: string, now: Date): number {
-	const midnight = new Date(now);
-	midnight.setHours(0, 0, 0, 0);
 	return (
 		db
 			.prepare(
 				"SELECT count(*) AS n FROM tool_calls WHERE scope = ? AND tool = ? AND outcome = 'ok' AND result LIKE ? AND started_at >= ?",
 			)
-			.get(scope, LOOK_TOOL, `${LOOKED} (%`, midnight.toISOString()) as { n: number }
+			.get(scope, LOOK_TOOL, `${LOOKED} (%`, startOfDay(now)) as { n: number }
 	).n;
-}
-
-function neutral(s: string): string {
-	return s.replace(/</g, "‹").replace(/>/g, "›");
 }

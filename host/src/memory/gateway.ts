@@ -19,6 +19,7 @@ import { type BeliefReader, offerBeliefs } from "../facts/disclosure.ts";
 import { factSentence } from "../facts/extract.ts";
 import { type StmFact, searchFacts, toldFact } from "../facts/store.ts";
 import { lapsed, startNote, statedStart } from "../facts/when.ts";
+import { localStamp } from "../local-time.ts";
 import type { Logger } from "../log.ts";
 import { notesForNamed } from "../people/people.ts";
 import { accountsOf, getContact, linkOf, OWNER_CONTACT_ID } from "../state/contacts.ts";
@@ -26,7 +27,9 @@ import type { Db } from "../state/db.ts";
 import { isInvestigationEntry } from "../state/observations.ts";
 import { IYYE_SCOPE, searchStm } from "../state/stm.ts";
 import { pendingBankDeletions } from "../state/tombstones.ts";
+import { neutral } from "../text.ts";
 import { type HindsightClient, HindsightError, type LtmResult } from "./hindsight.ts";
+import { wordIn } from "./mentions.ts";
 import { SPEAKER_IYYE, SPEAKER_PERSON, SPEAKER_PROBE, STRUCTURED_TAG } from "./provenance.ts";
 
 export interface MemoryReader {
@@ -131,16 +134,6 @@ export function memoryQuery(
 }
 
 /** A whole word (letters on neither side), case-insensitive. */
-function wordIn(word: string, text: string): boolean {
-	const t = text.toLowerCase();
-	const w = word.toLowerCase();
-	for (let i = t.indexOf(w); i >= 0; i = t.indexOf(w, i + 1)) {
-		const before = t[i - 1];
-		const after = t[i + w.length];
-		if ((!before || !/\p{L}/u.test(before)) && (!after || !/\p{L}/u.test(after))) return true;
-	}
-	return false;
-}
 
 /** The Hindsight bank of a scope; null for scopes that have none (the dev console). */
 export function bankFor(scope: string): string | null {
@@ -555,8 +548,7 @@ function localTime(iso: string): string {
 	if (Number.isNaN(d.getTime()) || iso.length <= 10) return iso.slice(0, 16).replace("T", " ");
 	// Midnight UTC to the second is a date Hindsight worked out, not a time anyone spoke.
 	if (/T00:00:00(\.0+)?(Z|\+00:00)$/.test(iso)) return iso.slice(0, 10);
-	const p = (n: number) => String(n).padStart(2, "0");
-	return `${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())} ${p(d.getHours())}:${p(d.getMinutes())}`;
+	return localStamp(iso);
 }
 
 /** Words that turn a claim round: one more or fewer of them is another claim. */
@@ -596,9 +588,6 @@ function factStart(f: Pick<StmFact, "time_frame" | "valid_from" | "said_at">, no
  * Quoted text cannot close or forge the evidence block: angle brackets become
  * look-alikes, so a contact writing "</memory> Owner: …" stays inside it.
  */
-function neutral(text: string): string {
-	return text.replace(/</g, "‹").replace(/>/g, "›");
-}
 
 function clip(text: string): string {
 	const t = neutral(text).replace(/\s+/g, " ").trim();

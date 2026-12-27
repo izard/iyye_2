@@ -21,6 +21,7 @@
  * and the wake check; nothing here calls a model.
  */
 
+import { localStamp } from "../local-time.ts";
 import { banksBeingForgotten } from "../memory/forget.ts";
 import { bankFor } from "../memory/gateway.ts";
 import type { HindsightClient } from "../memory/hindsight.ts";
@@ -147,9 +148,9 @@ export const orphanTotal = (c: OrphanCheck) => c.counts.missing + c.counts.unkno
 /** The check as `/facts report` shows it. */
 export function orphanReport(c: OrphanCheck | null): string {
 	if (!c) return "  long-term memory check: not run yet (it runs at the end of each night's fact work)";
-	const when = c.at.slice(0, 16).replace("T", " ");
-	if (c.error) return `  long-term memory check (${when} UTC): could not finish: ${c.error}`;
-	const head = `  long-term memory check (${when} UTC): ${c.expected} stored fact(s) expected, ${c.found} fact document(s) found`;
+	const when = localStamp(c.at);
+	if (c.error) return `  long-term memory check (${when}): could not finish: ${c.error}`;
+	const head = `  long-term memory check (${when}): ${c.expected} stored fact(s) expected, ${c.found} fact document(s) found`;
 	if (orphanTotal(c) === 0) return `${head}; no orphans`;
 	const list = (label: string, n: number, refs: OrphanRef[]) =>
 		n

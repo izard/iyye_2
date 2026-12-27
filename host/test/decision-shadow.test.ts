@@ -21,6 +21,7 @@ import { createLocalModelRuntime } from "../src/integration/pi/runtime.ts";
 import { PiConversations } from "../src/integration/pi/sessions.ts";
 import { handleOwnerCommand, isKnownCommand } from "../src/kernel/commands.ts";
 import { DeviceSlot } from "../src/kernel/device.ts";
+import { localStamp } from "../src/local-time.ts";
 import { silentLogger } from "../src/log.ts";
 import { RouterClient } from "../src/models/client.ts";
 import { renderPreset } from "../src/models/preset.ts";
@@ -239,7 +240,10 @@ describe("toolkit selection, shadow", () => {
 			report,
 			/if it acted \(sticky, add-only per conversation and day\): 1 tool-list change\(s\).*, 1 turn\(s\) missing a needed toolkit/,
 		);
-		assert.match(report, /recent misses:\n {2}2026-10-03 10:05 machine p=0\.20: disk space\?/);
+		assert.match(
+			report,
+			new RegExp(`recent misses:\\n {2}${localStamp("2026-10-03T10:05:00Z")} machine p=0\\.20: disk space\\?`),
+		);
 		assert.match(report, /2 turn\(s\) waiting to be asked/);
 		assert.ok(isKnownCommand("/decisions"));
 		const ctx = { models: {} as never, db, issuer: "owner_web", decisionsReport: () => report };

@@ -22,7 +22,6 @@ import { join } from "node:path";
 import { after, test } from "node:test";
 import { fileURLToPath } from "node:url";
 import { datasetPolicy, planDataset } from "../src/decisions/dataset.ts";
-import { localDay } from "../src/decisions/labels.ts";
 import { fitTemperature, marginOf, meanNll } from "../src/decisions/temperature.ts";
 import {
 	candidatesDir,
@@ -34,6 +33,7 @@ import {
 	trainable,
 	trainingSteps,
 } from "../src/decisions/training.ts";
+import { localDay } from "../src/local-time.ts";
 import { acquireHostLock, HOST, releaseHostLock } from "../src/process/host-lock.ts";
 import { type Db, openDb } from "../src/state/db.ts";
 

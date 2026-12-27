@@ -3,6 +3,7 @@
 
 /** The owner's `/tools` report (plan 0.004 T1): toolkits, who has them, and the latest calls. */
 
+import { localStamp } from "../local-time.ts";
 import { getContact } from "../state/contacts.ts";
 import type { Db } from "../state/db.ts";
 import type { ToolCallRow } from "../state/tool-calls.ts";
@@ -39,7 +40,7 @@ export function toolsReport(db: Db, toolkits: readonly Toolkit[], recent = 10): 
 						? (getContact(db, c.scope.slice("contact:".length))?.display_name ?? c.scope)
 						: c.scope;
 			lines.push(
-				`  ${c.started_at.slice(0, 16).replace("T", " ")} ${who}: ${c.toolkit ? `${c.toolkit}/` : ""}${c.tool} → ${c.outcome}${c.outcome === "ok" ? "" : ` (${(c.result ?? "").slice(0, 80)})`}`,
+				`  ${localStamp(c.started_at)} ${who}: ${c.toolkit ? `${c.toolkit}/` : ""}${c.tool} → ${c.outcome}${c.outcome === "ok" ? "" : ` (${(c.result ?? "").slice(0, 80)})`}`,
 			);
 		}
 	}

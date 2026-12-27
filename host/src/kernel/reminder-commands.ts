@@ -7,6 +7,7 @@
  * A reminder set by command goes to the owner's web chat.
  */
 
+import { clockTime } from "../local-time.ts";
 import { type Route, routeLabel } from "../outbox/outbox.ts";
 import {
 	cancelSeries,
@@ -113,9 +114,7 @@ function evidence(db: Db, actionId: string | null): string {
 			"SELECT group_concat(DISTINCT level) AS levels, max(acknowledged_at) AS at FROM receipts WHERE action_id = ? AND outcome = 'delivered'",
 		)
 		.get(actionId) as { levels: string | null; at: string | null };
-	const receipt = r.levels
-		? `, receipt ${r.levels}${r.at ? ` at ${new Date(r.at).toTimeString().slice(0, 5)}` : ""}`
-		: "";
+	const receipt = r.levels ? `, receipt ${r.levels}${r.at ? ` at ${clockTime(r.at)}` : ""}` : "";
 	return ` · action ${actionId.slice(0, 8)} ${a.state}${a.attempts > 1 ? ` after ${a.attempts} attempts` : ""}${receipt}`;
 }
 

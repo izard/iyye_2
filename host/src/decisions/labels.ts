@@ -31,6 +31,7 @@
  */
 
 import { createHash } from "node:crypto";
+import { localDay } from "../local-time.ts";
 import { mentionsAny, personNames } from "../memory/mentions.ts";
 import { getContact } from "../state/contacts.ts";
 import type { Db } from "../state/db.ts";
@@ -157,10 +158,6 @@ export function ownerQuestions(row: { role: string; schema_version: number; ques
 }
 
 /** The local calendar day (the allowance's day): the owner's day, not UTC's. */
-export function localDay(at: Date): string {
-	const pad = (n: number) => String(n).padStart(2, "0");
-	return `${at.getFullYear()}-${pad(at.getMonth() + 1)}-${pad(at.getDate())}`;
-}
 
 /**
  * `/decisions label <id> [question] yes|no|skip`. Returns the reply. The

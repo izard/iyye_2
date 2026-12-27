@@ -43,10 +43,11 @@
 import { createHash } from "node:crypto";
 import { chmodSync, existsSync, mkdirSync, readdirSync, rmdirSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
+import { localDay, localStamp } from "../local-time.ts";
 import { mentionsAny } from "../memory/mentions.ts";
 import type { Db } from "../state/db.ts";
 import { isForgotten } from "../state/tombstones.ts";
-import { forgottenNames, localDay, QUEUE_SCOPES } from "./labels.ts";
+import { forgottenNames, QUEUE_SCOPES } from "./labels.ts";
 import { MEMORY_SALIENCE } from "./memory-salience.ts";
 import { OBSERVATION_IMPORTANCE } from "./observation-importance.ts";
 import { REPLY_REVIEW } from "./reply-review.ts";
@@ -829,7 +830,7 @@ export function describeDataset(manifest: DatasetManifest, hash?: string): strin
 	const labels = (s: Split) =>
 		rows.filter((r) => r.split === s).reduce((k, r) => k + Object.keys(r.questions).length, 0);
 	lines.push(
-		`dataset cut ${manifest.cut_at.slice(0, 16).replace("T", " ")}Z${hash ? ` · ${hash.slice(0, 12)}` : " (not frozen)"}: ${rows.length} examples from ${manifest.policy.scopes.join(" and ")} decisions; roles ${manifest.policy.roles.join(", ")}`,
+		`dataset cut ${localStamp(manifest.cut_at)}${hash ? ` · ${hash.slice(0, 12)}` : " (not frozen)"}: ${rows.length} examples from ${manifest.policy.scopes.join(" and ")} decisions; roles ${manifest.policy.roles.join(", ")}`,
 	);
 	if (manifest.problem) lines.push(`cannot be frozen: ${manifest.problem}`);
 	const t = manifest.test_set;

@@ -25,6 +25,7 @@
  */
 
 import { Type } from "typebox";
+import { localDay, startOfDay } from "../local-time.ts";
 import { type Outbox, type Route, viaOf } from "../outbox/outbox.ts";
 import {
 	accountsOf,
@@ -263,16 +264,6 @@ function requester(db: Db, ctx: ToolContext): Requester | string {
 	if (!c || c.trusted !== 1)
 		return "Not sent: only the owner and people the owner trusts can ask Iyye to write to someone.";
 	return { kind: "contact", contactId: c.id, name: c.display_name, scope: ctx.scope, via, eventId: ctx.turn.eventId };
-}
-
-function localDay(d: Date): string {
-	return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`;
-}
-
-function startOfDay(d: Date): string {
-	const s = new Date(d);
-	s.setHours(0, 0, 0, 0);
-	return s.toISOString();
 }
 
 /**

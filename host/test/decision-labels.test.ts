@@ -8,8 +8,9 @@
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { test } from "node:test";
-import { labelCountLines, labelDecision, labelQueue, localDay, queueReport } from "../src/decisions/labels.ts";
+import { labelCountLines, labelDecision, labelQueue, queueReport } from "../src/decisions/labels.ts";
 import { decisionsReport } from "../src/decisions/report.ts";
+import { localDay } from "../src/local-time.ts";
 import { type Db, openDb } from "../src/state/db.ts";
 import { addTombstone } from "../src/state/tombstones.ts";
 

@@ -27,7 +27,7 @@ import {
 	testLooks,
 	writeDataset,
 } from "../src/decisions/dataset.ts";
-import { localDay } from "../src/decisions/labels.ts";
+import { localDay } from "../src/local-time.ts";
 import { type Db, openDb } from "../src/state/db.ts";
 import { addTombstone } from "../src/state/tombstones.ts";
 
