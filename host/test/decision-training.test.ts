@@ -21,7 +21,9 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { after, test } from "node:test";
 import { fileURLToPath } from "node:url";
+import { candidateReport } from "../src/decisions/candidates.ts";
 import { datasetPolicy, planDataset } from "../src/decisions/dataset.ts";
+import type { EvaluationReport } from "../src/decisions/evaluation.ts";
 import { fitTemperature, marginOf, meanNll } from "../src/decisions/temperature.ts";
 import {
 	learningReport,
@@ -354,6 +356,14 @@ test("a session: the dataset frozen, only the questions with enough labels train
 		/^candidate \S+ rejected: not calibrated: 16 validation label\(s\) of what it was trained on, 30 are needed/,
 	);
 	assert.equal(res.evaluation!.verdict, "rejected");
+	assert.equal(res.evaluation!.reasons.length, 1, "nothing else is held against it");
+	const judged = JSON.parse(
+		(db.prepare("SELECT report_json FROM decision_evaluations").get() as { report_json: string }).report_json,
+	) as EvaluationReport;
+	assert.deepEqual(judged.scoredAt, { reference: 2, candidate: 2 }, "on the reference's scale");
+	assert.equal(judged.temperatures.candidate, null);
+	assert.deepEqual(judged.suite.regressions, [], "the same raw answers are no regression");
+	assert.match(candidateReport(db), /at the temperature of the model it is compared with/);
 
 	const report = learningReport(db, r.deps().settings, at(12, 21));
 	assert.match(report, /^decision learning: on; a session runs only while Iyye is stopped/);

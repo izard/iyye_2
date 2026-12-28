@@ -146,7 +146,9 @@ export function candidateReport(db: Db, ref?: string): string {
 	);
 	if (r.temperatures[CANDIDATE] == null)
 		lines.push(
-			"it has no temperature, so the figures below are its raw answers, more sure of themselves than they should be",
+			r.scoredAt
+				? "it has no temperature of its own, so the figures below are at the temperature of the model it is compared with: for you to read, none of them counted against it"
+				: "it has no temperature, so the figures below are its raw answers, more sure of themselves than they should be: a regression here may be only that",
 		);
 	if (r.test) lines.push("on the sealed test set:", ...r.test.flatMap(questionLines));
 	else

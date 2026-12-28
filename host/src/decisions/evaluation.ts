@@ -418,6 +418,8 @@ export function suiteRegressions(cases: readonly Case[], critical: ReadonlySet<s
 export interface EvaluationReport {
 	models: { candidate: string; reference: string; released: string };
 	temperatures: Record<string, number | null>;
+	/** What each was scored at: the same, but for a candidate without one. Absent before 2026-12-28: it was 1 then. */
+	scoredAt?: Record<string, number>;
 	/** Figures on the sealed test set; null when it was not looked at. */
 	test: QuestionResult[] | null;
 	/** The same figures on the validation split: what the temperature was fitted on, so never evidence. */
@@ -441,8 +443,10 @@ export function decide(
 	uncalibrated: string | null,
 	c: Criteria,
 ): { verdict: "passed" | "held" | "rejected"; reasons: string[]; serves: { role: string; question: string }[] } {
+	// Enough by itself, and the only reason given: how sure its other answers would be once calibrated is not known,
+	// so what they show is for the owner to read, not held against it.
+	if (uncalibrated) return { verdict: "rejected", reasons: [`not calibrated: ${uncalibrated}`], serves: [] };
 	const reasons: string[] = [];
-	if (uncalibrated) reasons.push(`not calibrated: ${uncalibrated}`);
 	const crit = r.suite.regressions.filter((x) => x.critical);
 	if (crit.length)
 		reasons.push(`${crit.length} critical regression(s) in the suite: ${crit.map((x) => x.id).join(", ")}`);
@@ -655,8 +659,6 @@ export async function evaluateCandidate(
 		// Who is asked, where it is, and the temperature it answers at (null: the checkpoint's own).
 		const mine = servingTemperature(a);
 		const models: { name: string; run: string; temperature: number | null }[] = [
-			// Without a temperature it is still scored, at 1, for the owner to read; nothing it answers then can pass it.
-			{ name: CANDIDATE, run: registeredRun(d.stateDir, a), temperature: mine.temperature ?? 1 },
 			{ name: active ? RELEASED : REFERENCE, run: d.released, temperature: null },
 		];
 		if (active) {
@@ -664,6 +666,9 @@ export async function evaluateCandidate(
 			if (t === null) throw new Failed(`the active bundle ${active.id} has no temperature`);
 			models.push({ name: REFERENCE, run: registeredRun(d.stateDir, active), temperature: t });
 		}
+		// Last: without a temperature of its own it is scored at the reference's, for the owner to read (raw answers
+		// beside softened ones made cases that had hardly moved look like regressions, 2026-12-28).
+		models.push({ name: CANDIDATE, run: registeredRun(d.stateDir, a), temperature: mine.temperature });
 
 		const score = async (m: (typeof models)[number], records: string, tag: string): Promise<Scored> => {
 			const out = join(d.workDir, `${tag}-${m.name}.json`);
@@ -688,6 +693,7 @@ export async function evaluateCandidate(
 			};
 		};
 		const temperatures: Record<string, number | null> = {};
+		const scoredAt: Record<string, number> = {};
 		const latency: Record<string, number[]> = {};
 		const peak: Record<string, number | null> = {};
 		/** Every model's answers to a file's questions, each at its own temperature. */
@@ -708,9 +714,10 @@ export async function evaluateCandidate(
 			if (cases.length === 0) return cases;
 			for (const m of models) {
 				const s = await score(m, records, tag);
-				const t = m.temperature ?? s.own;
+				const t = m.temperature ?? (m.name === CANDIDATE ? scoredAt[REFERENCE]! : s.own);
 				if (!Number.isFinite(t) || t <= 0)
 					throw new Failed("the scorer did not say which temperature the model carries");
+				scoredAt[m.name] = t;
 				temperatures[m.name] = m.name === CANDIDATE ? mine.temperature : t;
 				latency[m.name] = [...(latency[m.name] ?? []), ...s.latency];
 				peak[m.name] = Math.max(peak[m.name] ?? 0, s.peakGb ?? 0) || null;
@@ -778,6 +785,7 @@ export async function evaluateCandidate(
 		const report: EvaluationReport = {
 			models: { candidate: a.id, reference: active?.id ?? d.released, released: d.released },
 			temperatures,
+			scoredAt,
 			test: null,
 			validation: judge(validationCases),
 			suite: {

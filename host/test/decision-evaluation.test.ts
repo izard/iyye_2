@@ -353,7 +353,16 @@ test("a better score with worse calibration is rejected; so is one that is worse
 	);
 	assert.match(decide(report([same]), null, CRITERIA).reasons.join(), /not measurably better/);
 	assert.match(decide(report([harm]), null, CRITERIA).reasons.join(), /no label of a question it was trained on/);
-	assert.match(decide(report([good]), "no temperature", CRITERIA).reasons.join(), /not calibrated/);
+	const bad = {
+		cases: 1,
+		referenceWrong: [],
+		regressions: [{ id: "x", critical: true }],
+	} as unknown as EvaluationReport["suite"];
+	assert.deepEqual(decide(report(null, { suite: bad }), "no temperature", CRITERIA), {
+		verdict: "rejected",
+		reasons: ["not calibrated: no temperature"],
+		serves: [],
+	});
 });
 
 test("changed answers: newly wrong, newly right, near-ties and what one of them was trained on; only the first holds", () => {
