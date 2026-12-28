@@ -104,7 +104,7 @@ export function datasetPolicy(over: Partial<DatasetPolicy> = {}): DatasetPolicy 
 		weak: [],
 		testFraction: 0.2,
 		testMinLabels: 30,
-		validationFraction: 0.15,
+		validationFraction: 0.2,
 		testLooks: 5,
 		anchors: { perClass: 5, total: 40, keepPerClass: 20 },
 		...over,
