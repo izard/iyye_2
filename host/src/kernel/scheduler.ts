@@ -39,7 +39,17 @@ import { getContact, OWNER_CONTACT_ID } from "../state/contacts.ts";
 import type { Db } from "../state/db.ts";
 import { contactByEmail } from "../state/emails.ts";
 import { type EventRow, getEvent, messageText } from "../state/events.ts";
-import { failJob, getJob, type JobRow, markJobRunning, queuedJobs, renewLease, requeueJob } from "../state/jobs.ts";
+import {
+	actionCountForJob,
+	failJob,
+	getJob,
+	type JobRow,
+	jobsInState,
+	markJobRunning,
+	queuedJobs,
+	renewLease,
+	requeueJob,
+} from "../state/jobs.ts";
 import { emailSession } from "../state/sessions.ts";
 import { OWNER_EMAIL_CONTACT_ID } from "./admission.ts";
 import { DeviceSlot } from "./device.ts";
@@ -127,6 +137,8 @@ export interface SchedulerRhythm {
 export class Scheduler {
 	private readonly d: Required<SchedulerDeps>;
 	private running = false;
+	/** From `stop()` on: a job that was still waiting for the device stays queued. */
+	private stopping = false;
 	private loopDone: Promise<void> = Promise.resolve();
 	private wakeUp: (() => void) | null = null;
 	private current: { jobId: string; abort: AbortController; reason: "router_lost" | "shutdown" | null } | null = null;
@@ -154,12 +166,14 @@ export class Scheduler {
 	start(): void {
 		if (this.running) return;
 		this.running = true;
+		this.stopping = false;
 		this.loopDone = this.loop();
 	}
 
 	/** Abort the running turn (its job goes back to the queue) and stop taking jobs. */
 	async stop(): Promise<void> {
 		this.running = false;
+		this.stopping = true;
 		this.abortCurrent("shutdown");
 		this.wake();
 		await this.loopDone;
@@ -226,6 +240,7 @@ export class Scheduler {
 
 	/** Run the first job that can run now. Returns false when nothing could. */
 	async step(): Promise<boolean> {
+		await this.reclaim();
 		const blocked = new Set<string>();
 		const queued = queuedJobs(this.d.db);
 		if (this.d.rhythm && this.d.rhythm.mode() !== "awake") {
@@ -260,11 +275,16 @@ export class Scheduler {
 				const releaseDevice = await this.d.device.acquire(`chat:${job.id}`);
 				const t0 = this.d.now().getTime();
 				try {
+					if (this.stopping) return false;
 					// Plan 0.016: a trusted sender's mail from an address the owner stored is a turn with their
 					// chat's tools; any other mail gets the tool-less answer (plan 0.015).
 					const mail = this.mailView(event);
 					if (event.channel === "email" && !mail) await this.runEmail(job, event, lease);
 					else await this.run(job, event, lease, mail);
+				} catch (err) {
+					// Something unexpected: the job must not stay `running` with nobody working on it.
+					this.d.log.error("scheduler: a job broke off", { jobId: job.id, error: (err as Error).message });
+					if (this.abandoned(job.id)) await this.fail(job, event, `error: ${(err as Error).message}`);
 				} finally {
 					releaseDevice();
 					try {
@@ -279,6 +299,26 @@ export class Scheduler {
 			return true;
 		}
 		return false;
+	}
+
+	/** Still `running`, with nothing handed to the outbox (which would settle it). */
+	private abandoned(jobId: string): boolean {
+		return getJob(this.d.db, jobId)?.status === "running" && actionCountForJob(this.d.db, jobId) === 0;
+	}
+
+	/**
+	 * Jobs left `running` whose lease ran out: jobs run one at a time and renew their lease, so between two
+	 * jobs such a one has nobody working on it. As after a restart (`recover`): once more, then it fails.
+	 */
+	private async reclaim(): Promise<void> {
+		const now = this.d.now().getTime();
+		for (const job of jobsInState(this.d.db, "running")) {
+			if (!job.lease_until || Date.parse(job.lease_until) > now || !this.abandoned(job.id)) continue;
+			const event = getEvent(this.d.db, job.trigger_event_id);
+			this.d.log.warn("scheduler: a job's lease ran out", { jobId: job.id, attempt: job.attempt });
+			if (job.attempt >= 2 && event) await this.fail(job, event, "interrupted twice");
+			else requeueJob(this.d.db, job.id);
+		}
 	}
 
 	/**
@@ -328,6 +368,8 @@ export class Scheduler {
 		let reason: "router_lost" | "shutdown" | null = null;
 		try {
 			result = await this.d.email.turn(event, lease.model, abort.signal);
+		} catch (err) {
+			result = { ok: false, reason: "error", message: (err as Error).message };
 		} finally {
 			clearInterval(renew);
 			reason = this.current?.reason ?? null;
@@ -439,6 +481,8 @@ export class Scheduler {
 				},
 				mind: profile?.mind ?? null,
 			});
+		} catch (err) {
+			result = { ok: false, reason: "error", message: (err as Error).message };
 		} finally {
 			stopTyping();
 			clearInterval(renew);

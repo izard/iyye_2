@@ -63,15 +63,20 @@ export class CommitmentClock {
 
 	start(): void {
 		if (this.timer) return;
-		void this.tick(); // at startup too: a reminder due during downtime goes out now, saying it is late
-		this.timer = setInterval(() => void this.tick(), this.d.tickMs);
+		this.tickAlone(); // at startup too: a reminder due during downtime goes out now, saying it is late
+		this.timer = setInterval(() => this.tickAlone(), this.d.tickMs);
 		this.timer.unref();
+	}
+
+	/** A pass nobody waits for: a failure is logged and the next one tries again (it must not end the host). */
+	private tickAlone(): void {
+		this.tick().catch((err) => this.d.log.error("commitments: a pass failed", { error: (err as Error).message }));
 	}
 
 	async stop(): Promise<void> {
 		if (this.timer) clearInterval(this.timer);
 		this.timer = null;
-		await this.running;
+		await this.running?.catch(() => undefined);
 	}
 
 	/** Send what is due. Public for tests. */

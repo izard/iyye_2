@@ -139,7 +139,13 @@ export class Adenosine {
 	start(): void {
 		if (this.timer) return;
 		this.setKv(K.timeAt, String(this.d.now().getTime())); // downtime is not awake time
-		this.timer = setInterval(() => this.tick(), this.d.tickMs);
+		this.timer = setInterval(() => {
+			try {
+				this.tick();
+			} catch (err) {
+				this.d.log.error("adenosine: a tick failed", { error: (err as Error).message });
+			}
+		}, this.d.tickMs);
 		this.timer.unref();
 	}
 

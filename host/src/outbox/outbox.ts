@@ -35,6 +35,7 @@ import { getCommitment, quoteReminder, settleCommitment } from "../state/commitm
 import type { Db } from "../state/db.ts";
 import { type EventRow, getEvent } from "../state/events.ts";
 import { recordEpisode } from "../state/stm.ts";
+import { FORGOTTEN } from "../text.ts";
 import { splitOffsets } from "./split.ts";
 
 /** A conversation's route: where a turn came from and where its reply goes. */
@@ -135,6 +136,12 @@ export interface ReceiptRow {
 	chunk_end: number | null;
 }
 
+/** The part of an action whose delivery is uncertain, and the attempt that left it so. */
+export interface Doubt {
+	part: number;
+	attempt: number;
+}
+
 export type Resolution = "delivered" | "resend" | "dismiss";
 
 /** Crash-injection points for tests; a hook that throws leaves the database exactly as a crash would. */
@@ -229,7 +236,11 @@ export class Outbox {
 	/** Start retrying due `failed` actions in the background. */
 	start(): void {
 		if (this.dispatcher) return;
-		this.dispatcher = setInterval(() => void this.dispatchDue(), this.d.dispatchIntervalMs);
+		this.dispatcher = setInterval(() => {
+			this.dispatchDue().catch((err) =>
+				this.d.log.error("outbox: a retry pass failed", { error: (err as Error).message }),
+			);
+		}, this.d.dispatchIntervalMs);
 		this.dispatcher.unref();
 	}
 
@@ -395,18 +406,23 @@ export class Outbox {
 	/**
 	 * The owner settles an `unknown` or failed action:
 	 * - delivered: they confirm that the part in doubt arrived (receipt level `owner_confirmed`); parts
-	 *   that never went out are sent now, never marked delivered. Refused when no part is in doubt;
+	 *   that never went out are sent now, never marked delivered. Refused when no part is in doubt, or when
+	 *   it is not the `seen` one (part and attempt): a repeated confirmation must not cover the next part;
 	 * - resend: undelivered and unknown chunks are sent again, accepting a possible duplicate;
 	 * - dismiss: it is closed as `terminal_failure`.
 	 */
-	async resolve(actionId: string, resolution: Resolution, by: string): Promise<ActionRow> {
+	async resolve(actionId: string, resolution: Resolution, by: string, seen?: Doubt): Promise<ActionRow> {
 		const row = this.get(actionId);
 		if (!row) throw new Error(`no action ${actionId}`);
 		if (!["unknown", "failed", "terminal_failure"].includes(row.state)) {
 			throw new Error(`action ${actionId} is ${row.state}; only unknown or failed actions can be resolved`);
 		}
-		if (resolution === "delivered" && !this.inDoubt(actionId)) {
+		const doubt = this.inDoubt(actionId);
+		if (resolution === "delivered" && !doubt) {
 			throw new Error(`action ${actionId} has no part in doubt: what was not sent cannot be confirmed`);
+		}
+		if (seen && (seen.part !== doubt?.part || seen.attempt !== doubt.attempt)) {
+			throw new Error(`action ${actionId} has changed since: look at it again`);
 		}
 		const at = this.iso();
 		this.d.db
@@ -417,9 +433,9 @@ export class Outbox {
 				this.d.db
 					.prepare(
 						`UPDATE receipts SET outcome = 'delivered', level = 'owner_confirmed', acknowledged_at = ?, error = NULL
-						 WHERE action_id = ? AND outcome = 'unknown'`,
+						 WHERE action_id = ? AND chunk_index = ? AND outcome = 'unknown'`,
 					)
-					.run(at, actionId);
+					.run(at, actionId, doubt!.part);
 				if (this.receipts(actionId).every((r) => r.outcome === "delivered")) {
 					this.complete(row);
 					return false;
@@ -443,9 +459,10 @@ export class Outbox {
 		return this.get(actionId)!;
 	}
 
-	/** True when a part of the action may or may not have gone out: only that can be confirmed by the owner. */
-	inDoubt(actionId: string): boolean {
-		return this.receipts(actionId).some((r) => r.outcome === "unknown");
+	/** The part that may or may not have gone out, if any: only that can be confirmed by the owner. */
+	inDoubt(actionId: string): Doubt | null {
+		const r = this.receipts(actionId).find((x) => x.outcome === "unknown");
+		return r ? { part: r.chunk_index, attempt: this.get(actionId)!.attempts } : null;
 	}
 
 	/** Best-effort typing indicator on the route's channel. */
@@ -496,6 +513,10 @@ export class Outbox {
 		const row = this.get(actionId);
 		if (!row) throw new Error(`no action ${actionId}`);
 		if (claimed !== 1) return row; // someone else has it, or it is not queued
+		if (row.content === FORGOTTEN) {
+			this.terminal(row, "its words were forgotten (/forget)");
+			return this.get(actionId)!;
+		}
 		const action = toOutbound(row);
 		const adapter = this.adapters.get(action.route.channel);
 		if (!adapter) {
@@ -673,6 +694,12 @@ export class Outbox {
 				// The answered turn enters short-term memory in the same transaction (plan 0.002 §3.4).
 				const event = row.event_id ? getEvent(this.d.db, row.event_id) : undefined;
 				if (event) recordEpisode(this.d.db, event, row, at);
+				// A mail's reply that failed at first and went out on "Send again".
+				this.d.db
+					.prepare(
+						"UPDATE email_inbox SET verdict = 'replied', reason = NULL, decided_at = ? WHERE event_id = ? AND verdict = 'failed'",
+					)
+					.run(at, row.event_id);
 				this.d.db
 					.prepare("UPDATE jobs SET status = 'settled', settled_at = ?, lease_until = NULL WHERE id = ?")
 					.run(at, row.job_id);

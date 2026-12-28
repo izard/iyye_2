@@ -203,7 +203,13 @@ export class Rhythm {
 			this.d.log.info("rhythm: resuming the night after a restart", { mode: this.mode() });
 			this.beginNight();
 		}
-		this.timer = setInterval(() => this.tick(), this.d.tickMs);
+		this.timer = setInterval(() => {
+			try {
+				this.tick();
+			} catch (err) {
+				this.d.log.error("rhythm: a tick failed", { error: (err as Error).message });
+			}
+		}, this.d.tickMs);
 		this.timer.unref();
 	}
 

@@ -86,7 +86,7 @@ export class Observer {
 
 	start(): void {
 		if (this.timer) return;
-		this.timer = setInterval(() => void this.tick(), this.d.tickMs);
+		this.timer = setInterval(() => this.tickAlone(), this.d.tickMs);
 		this.timer.unref();
 	}
 
@@ -117,6 +117,11 @@ export class Observer {
 		return on
 			? `${name} enabled: Iyye looks at ${domain.description} when nobody has for ${Math.round(domain.stalenessMs / 3_600_000)} h`
 			: `${name} disabled: Iyye no longer looks at it`;
+	}
+
+	/** A pass nobody waits for: a failure is logged and the next one tries again (it must not end the host). */
+	private tickAlone(): void {
+		this.tick().catch((err) => this.d.log.error("observer: a pass failed", { error: (err as Error).message }));
 	}
 
 	/** One pass: probe stale domains, decide pending changes, send pending findings. Public for tests. */

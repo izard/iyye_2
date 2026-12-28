@@ -31,6 +31,7 @@ export function parseWhen(input: string, now: Date): When {
 	const s = input.trim().toLowerCase().replace(/\s+/g, " ").replace(/^at /, "");
 	const r = resolve(s, now);
 	if (!r.ok) return r;
+	if (Number.isNaN(r.at.getTime())) return { ok: false, error: "more than a year ahead" }; // beyond any date
 	if (r.at.getTime() <= now.getTime()) return { ok: false, error: `${describeAt(r.at, now)} is in the past` };
 	if (r.at.getTime() - now.getTime() > YEAR_MS) return { ok: false, error: "more than a year ahead" };
 	return r;
@@ -40,6 +41,7 @@ function resolve(s: string, now: Date): When {
 	let m = /^(\d{4})-(\d{2})-(\d{2})(?:[ t](\d{1,2}):(\d{2}))?$/.exec(s);
 	if (m) {
 		const [, y, mo, d, h, mi] = m;
+		if (Number(h ?? 0) > 23 || Number(mi ?? 0) > 59) return { ok: false, error: `not a time of day: ${h}:${mi}` };
 		const at = new Date(Number(y), Number(mo) - 1, Number(d), h ? Number(h) : DEFAULT_HOUR, mi ? Number(mi) : 0);
 		if (at.getMonth() !== Number(mo) - 1) return { ok: false, error: `no such date: ${s}` };
 		return { ok: true, at, defaulted: !h };

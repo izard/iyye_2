@@ -767,7 +767,12 @@ export async function evaluateCandidate(
 		const rules = fallbackAnswers(db, ds.manifest.rows);
 		const judge = (cases: readonly Case[]): QuestionResult[] => {
 			const by = new Map<string, Case[]>();
-			for (const x of cases) by.set(`${x.role} ${x.question}`, [...(by.get(`${x.role} ${x.question}`) ?? []), x]);
+			for (const x of cases) {
+				const k = `${x.role} ${x.question}`;
+				const list = by.get(k);
+				if (list) list.push(x);
+				else by.set(k, [x]);
+			}
 			return [...by.keys()].sort().map((k) => judgeQuestion(by.get(k)!, rules, trained.has(k), c));
 		};
 

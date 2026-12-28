@@ -41,6 +41,7 @@ import { forgetHostLabels } from "../self/lan.ts";
 import { forgetSelfFacts } from "../self/model.ts";
 import { accountsOf, type Contact, OWNER_CONTACT_ID, resolvePerson, scopeFor } from "../state/contacts.ts";
 import type { Db } from "../state/db.ts";
+import { getEvent, hashedMailKey } from "../state/events.ts";
 import { getKv, setKv } from "../state/kv.ts";
 import { mediaPath } from "../state/media.ts";
 import { forgetNotes } from "../state/notes.ts";
@@ -52,12 +53,12 @@ import {
 	pendingBankDeletions,
 	queueBankDeletion,
 } from "../state/tombstones.ts";
+import { FORGOTTEN } from "../text.ts";
 import { forgetVoice } from "../voice/shadow.ts";
 import { bankFor } from "./gateway.ts";
 import { mentionsAny, personNames } from "./mentions.ts";
 import { repliedDocId, summaryDocId } from "./provenance.ts";
 
-export const FORGOTTEN = "[forgotten]";
 export const PENDING_BANKS_KEY = "memory.banks_to_consolidate";
 
 export interface ForgetTarget {
@@ -185,16 +186,17 @@ export function forgetBusy(db: Db, scopes: readonly string[]): string | null {
 			.get(...scopes) as { n: number }
 	).n;
 	if (reminders > 0) return `${reminders} reminder(s) to them are still being delivered`;
-	// A message sent to them for the owner (plan 0.008), still on its way.
+	// A message sent to them, or asked for by them (plan 0.008), still on its way: its words are about to go.
 	const sends = (
 		db
 			.prepare(
 				`SELECT count(*) AS n FROM actions a JOIN sent_messages s ON a.idempotency_key = 'notice:send:' || s.id
-				 WHERE s.scope IN (${marks}) AND a.state IN ('prepared', 'queued', 'sending', 'failed')`,
+				 WHERE (s.scope IN (${marks}) OR s.requester_scope IN (${marks}))
+				 AND a.state IN ('prepared', 'queued', 'sending', 'failed')`,
 			)
-			.get(...scopes) as { n: number }
+			.get(...scopes, ...scopes) as { n: number }
 	).n;
-	if (sends > 0) return `${sends} message(s) to them are still being delivered`;
+	if (sends > 0) return `${sends} message(s) to or for them are still being delivered`;
 	// An email to them, or asked for by them (plan 0.014), still on its way.
 	const mails = (
 		db
@@ -419,12 +421,19 @@ export function forgetRecords(db: Db, t: ForgetTarget, by: string, at: string): 
 		const am = accounts.map(() => "?").join(", ");
 		const mailRows = db
 			.prepare(
-				`SELECT id, event_id FROM email_inbox
-				 WHERE contact_id IN (${am}) OR from_address IN (
-					SELECT external_id FROM channel_bindings WHERE channel = 'email' AND contact_id IN (${am})
-					UNION SELECT address FROM contact_emails WHERE contact_id IN (${am}))`,
+				// An address they used to have counts for the mail of that time, and for later mail unless it is
+				// someone else's by now.
+				`SELECT id, event_id FROM email_inbox m
+				 WHERE contact_id IN (${am}) OR lower(from_address) IN (
+					SELECT lower(external_id) FROM channel_bindings WHERE channel = 'email' AND contact_id IN (${am})
+					UNION SELECT lower(address) FROM contact_emails WHERE contact_id IN (${am}))
+				 OR (contact_id IS NULL AND EXISTS (
+					SELECT 1 FROM contact_email_history h WHERE h.contact_id IN (${am}) AND h.address = lower(m.from_address)
+					AND (m.received_at <= h.replaced_at OR NOT (
+						EXISTS (SELECT 1 FROM contact_emails c WHERE lower(c.address) = h.address)
+						OR EXISTS (SELECT 1 FROM channel_bindings b WHERE b.channel = 'email' AND lower(b.external_id) = h.address)))))`,
 			)
-			.all(...accounts, ...accounts, ...accounts) as { id: string; event_id: string | null }[];
+			.all(...accounts, ...accounts, ...accounts, ...accounts) as { id: string; event_id: string | null }[];
 		for (const m of mailRows) {
 			db.prepare(
 				"UPDATE email_inbox SET subject = ?, from_name = NULL, from_address = ?, message_id = NULL WHERE id = ?",
@@ -434,6 +443,10 @@ export function forgetRecords(db: Db, t: ForgetTarget, by: string, at: string): 
 				`UPDATE events SET payload_json = json_set(payload_json, '$.subject', ?, '$.from', json('null'))
 				 WHERE id = ? AND status = 'dropped'`,
 			).run(FORGOTTEN, m.event_id);
+			// Its Message-ID is kept only as a hash: enough to know the same mail again.
+			const event = m.event_id ? getEvent(db, m.event_id) : undefined;
+			if (event)
+				db.prepare("UPDATE events SET dedup_key = ? WHERE id = ?").run(hashedMailKey(event.dedup_key), event.id);
 			// The owner's notice that a mail claiming their address was not verified quotes the address.
 			const notice = `notice:email-unverified:${m.id}`;
 			db.prepare(
@@ -445,6 +458,7 @@ export function forgetRecords(db: Db, t: ForgetTarget, by: string, at: string): 
 			);
 		}
 		db.prepare(`DELETE FROM contact_emails WHERE contact_id IN (${am})`).run(...accounts);
+		db.prepare(`DELETE FROM contact_email_history WHERE contact_id IN (${am})`).run(...accounts);
 		// Reminders and plans made by mail (plan 0.016) keep the mail's thread as their route: the address,
 		// the subject and the thread ids go from them and from the reminders' actions.
 		const noRoute = JSON.stringify({ channel: "email", to: FORGOTTEN, subject: FORGOTTEN });

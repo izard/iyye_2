@@ -213,7 +213,7 @@ async function refreshAttention() {
 				b.disabled = true;
 				const res = await api("/api/actions/resolve", {
 					method: "POST",
-					body: JSON.stringify({ action_id: a.id, resolution }),
+					body: JSON.stringify({ action_id: a.id, resolution, attempt: a.attempts, part: a.in_doubt?.part }),
 				});
 				if (res.status !== 200) alert(res.body.error || `error ${res.status}`);
 				refreshAttention();
@@ -248,18 +248,40 @@ async function refreshAttention() {
 	$("attention-list").replaceChildren(...items);
 }
 
+/** A message that did not get through, back in the input: sent again unchanged, it keeps its id (deduplicated). */
+let unsent = null;
+
+function giveBack(id, text) {
+	const typed = $("input").value;
+	$("input").value = typed.trim() ? `${text}\n${typed}` : text;
+	unsent = typed.trim() ? null : { id, text };
+}
+
 async function send(text) {
 	// Not crypto.randomUUID(): browsers offer it only on HTTPS or localhost, and on the LAN (IYYE2_WEB_LISTEN)
 	// the page is plain HTTP, where it throws and the message was lost.
-	const id = Array.from(crypto.getRandomValues(new Uint8Array(16)), (b) => b.toString(16).padStart(2, "0")).join("");
+	const id =
+		unsent?.text === text
+			? unsent.id
+			: Array.from(crypto.getRandomValues(new Uint8Array(16)), (b) => b.toString(16).padStart(2, "0")).join("");
+	unsent = null;
+	let sent = false;
 	for (let attempt = 0; attempt < 3; attempt++) {
 		try {
 			const r = await api("/api/messages", { method: "POST", body: JSON.stringify({ client_msg_id: id, text }) });
-			if (r.status >= 400) alert(r.body.error || `error ${r.status}`);
+			sent = true;
+			if (r.status >= 400) {
+				giveBack(id, text);
+				alert(r.body.error || `error ${r.status}`);
+			}
 			break;
 		} catch {
 			await new Promise((resolve) => setTimeout(resolve, 1000)); // retry with the same id: deduplicated
 		}
+	}
+	if (!sent) {
+		giveBack(id, text);
+		alert("Iyye could not be reached. Your message is back in the input field.");
 	}
 	poll();
 }

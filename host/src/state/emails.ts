@@ -66,14 +66,25 @@ export function contactByEmail(db: Db, address: string): string | null {
 	);
 }
 
+/** Keep an address that is about to be replaced or removed: `/forget` finds the person's old mail by it. */
+function keepOldEmail(db: Db, contactId: string, at: string): void {
+	db.prepare(
+		`INSERT INTO contact_email_history (contact_id, address, replaced_at)
+		 SELECT contact_id, lower(address), ? FROM contact_emails WHERE contact_id = ?
+		 ON CONFLICT (contact_id, address) DO UPDATE SET replaced_at = excluded.replaced_at`,
+	).run(at, contactId);
+}
+
 export function setEmail(db: Db, contactId: string, address: string, by: string, at: string): void {
+	if (emailOf(db, contactId)?.toLowerCase() !== address.toLowerCase()) keepOldEmail(db, contactId, at);
 	db.prepare(
 		`INSERT INTO contact_emails (contact_id, address, set_by, set_at) VALUES (?, ?, ?, ?)
 		 ON CONFLICT (contact_id) DO UPDATE SET address = excluded.address, set_by = excluded.set_by, set_at = excluded.set_at`,
 	).run(contactId, address, by, at);
 }
 
-export function clearEmail(db: Db, contactId: string): boolean {
+export function clearEmail(db: Db, contactId: string, at: string): boolean {
+	keepOldEmail(db, contactId, at);
 	return db.prepare("DELETE FROM contact_emails WHERE contact_id = ?").run(contactId).changes > 0;
 }
 

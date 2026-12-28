@@ -109,6 +109,7 @@ import { inUsualHours, usualHoursFor } from "./people/card.ts";
 import { newContactKey, newContactNoticeToday, People, personNoteFor } from "./people/people.ts";
 import { guardClientRequests } from "./process/client-requests.ts";
 import { acquireHostLock, HOST, releaseHostLock } from "./process/host-lock.ts";
+import { runShutdown } from "./process/shutdown.ts";
 import { missingPackages } from "./sandbox/provision.ts";
 import { Sandbox } from "./sandbox/sandbox.ts";
 import { SelfExpectations } from "./self/expectations.ts";
@@ -1639,50 +1640,56 @@ async function main(): Promise<number> {
 			}
 			shuttingDown = true;
 			log.info(`${signal}: stopping`);
-			// A shutdown is the only way a run is marked as ended (plan 0.018 W1: a run without it was killed).
-			upkeep.shutdown();
-			clearInterval(keepAlive);
 			if (serviceTimer) clearInterval(serviceTimer);
-			try {
-				await web.stop();
-				await poller?.stop();
-				await emailPoller?.stop();
-				await rhythm.stop();
-				await scheduler.stop();
-				await outbox.stop();
-				await memory.stop();
-				await selectionShadow.stop();
-				await thinkingNeed.stop();
-				await replyDepth.stop();
-				await replyReview.stop();
-				await voiceShadow?.stop();
-				clearInterval(moodTimer);
-				await factExtractor.stop();
-				await background.stop();
-				adenosine.stop();
-				await observer.stop();
-				await investigations.stop();
-				await commitmentClock.stop();
-				await plans.stop();
-				await routines.stop();
-				await motivation.stop();
-				await selfModel.stop();
-				await upkeep.stop();
-				await surroundings.stop();
-				await expectations.stop();
-				await decisions.stop();
-				await searxng.stop();
-				await passthrough.stop();
-				await conversations.disposeAll();
-				await backgroundConversations.disposeAll();
-				await remote?.stop();
-				await thinkingRemote?.stop();
-				await models.stop();
-			} catch (err) {
-				log.error("stopping models failed", { error: (err as Error).message });
-			}
-			db.close();
+			const failed = await runShutdown(
+				[
+					// A shutdown is the only way a run is marked as ended (plan 0.018 W1: a run without it was killed).
+					["run record", () => upkeep.shutdown()],
+					["web", () => web.stop()],
+					["poller", () => poller?.stop()],
+					["emailPoller", () => emailPoller?.stop()],
+					["rhythm", () => rhythm.stop()],
+					["scheduler", () => scheduler.stop()],
+					["outbox", () => outbox.stop()],
+					["memory", () => memory.stop()],
+					["selectionShadow", () => selectionShadow.stop()],
+					["thinkingNeed", () => thinkingNeed.stop()],
+					["replyDepth", () => replyDepth.stop()],
+					["replyReview", () => replyReview.stop()],
+					["voiceShadow", () => voiceShadow?.stop()],
+					["mood timer", () => clearInterval(moodTimer)],
+					["factExtractor", () => factExtractor.stop()],
+					["background", () => background.stop()],
+					["adenosine", () => adenosine.stop()],
+					["observer", () => observer.stop()],
+					["investigations", () => investigations.stop()],
+					["commitmentClock", () => commitmentClock.stop()],
+					["plans", () => plans.stop()],
+					["routines", () => routines.stop()],
+					["motivation", () => motivation.stop()],
+					["selfModel", () => selfModel.stop()],
+					["upkeep", () => upkeep.stop()],
+					["surroundings", () => surroundings.stop()],
+					["expectations", () => expectations.stop()],
+					["decisions", () => decisions.stop()],
+					["searxng", () => searxng.stop()],
+					["passthrough", () => passthrough.stop()],
+					["conversations sessions", () => conversations.disposeAll()],
+					["backgroundConversations sessions", () => backgroundConversations.disposeAll()],
+					["remote", () => remote?.stop()],
+					["thinkingRemote", () => thinkingRemote?.stop()],
+					["models", () => models.stop()],
+					["database", () => db.close()],
+				],
+				log,
+			);
+			clearInterval(keepAlive);
 			releaseHostLock(config.stateDir);
+			if (failed.length) {
+				log.error("iyye host stopped, but not cleanly", { failed: failed.join(", ") });
+				resolve(1);
+				return;
+			}
 			log.info("iyye host stopped");
 			resolve(0);
 		};

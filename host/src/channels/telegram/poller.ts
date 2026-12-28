@@ -160,13 +160,17 @@ export class TelegramPoller {
 		this.set("stopped", "stopped");
 	}
 
-	/** One getUpdates round and its admissions; returns the number of updates admitted. Exposed for tests. */
+	/**
+	 * One getUpdates round and its admissions; returns the number of updates admitted. Throws when one could
+	 * not be admitted, so the loop waits before asking for it again. Exposed for tests.
+	 */
 	async pollOnce(): Promise<number> {
 		const cursor = getCursor(this.d.admission.db, TELEGRAM_CURSOR);
 		const params: Record<string, unknown> = { timeout: this.d.longPollS, allowed_updates: ["message"] };
 		if (cursor !== undefined) params.offset = cursor + 1;
 		const updates = (await this.call("getUpdates", params, (this.d.longPollS + 15) * 1000)) as RawUpdate[];
 		let admitted = 0;
+		let failed: Error | null = null;
 		for (const raw of [...updates].sort((a, b) => a.update_id - b.update_id)) {
 			const inbound = normalizeUpdate(raw);
 			try {
@@ -190,10 +194,12 @@ export class TelegramPoller {
 					updateId: raw.update_id,
 					error: this.scrub((err as Error).message),
 				});
+				failed = err as Error;
 				break;
 			}
 		}
 		if (admitted > 0) this.d.wake();
+		if (failed) throw new Error(`a message could not be recorded: ${failed.message}`);
 		return admitted;
 	}
 

@@ -107,8 +107,8 @@ export class ImapSession {
 			throw new ImapError(`the mail server refused the login (${r.text.replace(/^\S+\s+/, "").slice(0, 80)})`);
 	}
 
-	/** Select a mailbox read-write (needed to mark mail seen). */
-	async select(mailbox: string): Promise<{ uidvalidity: number; uidnext: number; exists: number }> {
+	/** Select a mailbox read-write (needed to mark mail seen). `uidnext` is null when the server does not say. */
+	async select(mailbox: string): Promise<{ uidvalidity: number; uidnext: number | null; exists: number }> {
 		const r = await this.check(`SELECT ${quote(mailbox)}`);
 		const find = (re: RegExp) => {
 			for (const u of r.untagged) {
@@ -123,7 +123,7 @@ export class ImapSession {
 		if (!Number.isFinite(uidvalidity)) throw new ImapError("the mail server sent no UIDVALIDITY");
 		return {
 			uidvalidity,
-			uidnext: Number.isFinite(uidnext) ? uidnext : 0,
+			uidnext: Number.isFinite(uidnext) ? uidnext : null,
 			exists: Number.isFinite(exists) ? exists : 0,
 		};
 	}
@@ -169,6 +169,9 @@ export class ImapSession {
 		const timer = setTimeout(() => stop(), ms);
 		const abort = () => stop();
 		signal?.addEventListener("abort", abort, { once: true });
+		// IDLE itself has no deadline, but the server must say soon that it is idling.
+		const timeoutMs = this.s.timeoutMs ?? 60_000;
+		const accepted = setTimeout(() => this.socket.destroy(new Error("no answer to IDLE")), timeoutMs);
 		this.onExists = () => {
 			arrived = true;
 			stop();
@@ -176,18 +179,17 @@ export class ImapSession {
 		try {
 			// DONE goes only after the server said it is idling, and only once.
 			const r = await this.command("IDLE", () => {
+				clearTimeout(accepted);
 				void finished.then(() => {
 					this.socket.write("DONE\r\n");
 					// A connection that died silently never answers DONE: drop it rather than wait for TCP to give up.
-					this.doneTimer = setTimeout(
-						() => this.socket.destroy(new Error("no answer to DONE")),
-						this.s.timeoutMs ?? 60_000,
-					);
+					this.doneTimer = setTimeout(() => this.socket.destroy(new Error("no answer to DONE")), timeoutMs);
 				});
 			});
 			if (!r.ok) throw new ImapError(`IDLE refused: ${r.text.slice(0, 100)}`);
 		} finally {
 			clearTimeout(timer);
+			clearTimeout(accepted);
 			if (this.doneTimer) clearTimeout(this.doneTimer);
 			this.doneTimer = null;
 			signal?.removeEventListener("abort", abort);

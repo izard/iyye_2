@@ -35,6 +35,7 @@ export function loadEmailSettings(dir: string): SmtpSettings | string {
 			? `not configured (no ${configFile})`
 			: `${configFile} is not valid JSON`;
 	}
+	if (!raw || typeof raw !== "object") return `${configFile} is not a JSON object`;
 	const c = raw as Record<string, unknown>;
 	const host = typeof c.host === "string" && /^[A-Za-z0-9.:-]+$/.test(c.host) ? c.host : null;
 	const port = typeof c.port === "number" && Number.isInteger(c.port) && c.port > 0 && c.port < 65536 ? c.port : null;
@@ -50,7 +51,12 @@ export function loadEmailSettings(dir: string): SmtpSettings | string {
 	} catch {
 		return `no ${passwordFile}`;
 	}
-	const password = readFileSync(passwordFile, "utf8").replace(/\r?\n$/, "");
+	let password: string;
+	try {
+		password = readFileSync(passwordFile, "utf8").replace(/\r?\n$/, "");
+	} catch (err) {
+		return `${passwordFile} cannot be read (${(err as NodeJS.ErrnoException).code ?? "error"})`;
+	}
 	if (!password) return `${passwordFile} is empty`;
 	return { host, port, security, user, password, from, fromName: name || "Iyye" };
 }

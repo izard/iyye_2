@@ -89,13 +89,13 @@ export class EmailPoller {
 	private async loop(): Promise<void> {
 		let failures = 0;
 		while (this.running) {
-			const s = this.d.load();
-			if (typeof s === "string") {
-				this.set("off", s);
-				await this.wait(this.d.retryMs.at(-1)!);
-				continue;
-			}
 			try {
+				const s = this.d.load();
+				if (typeof s === "string") {
+					this.set("off", s);
+					await this.wait(this.d.retryMs.at(-1)!);
+					continue;
+				}
 				await this.session_(s);
 				failures = 0;
 			} catch (err) {
@@ -121,7 +121,8 @@ export class EmailPoller {
 				.prepare("SELECT uidvalidity, last_uid FROM email_cursor WHERE mailbox = ?")
 				.get(MAILBOX) as { uidvalidity: number; last_uid: number } | undefined;
 			if (!cursor || cursor.uidvalidity !== box.uidvalidity) {
-				const start = Math.max(0, box.uidnext - 1);
+				// Without UIDNEXT (a server need not send it) the newest mail there is says where to start.
+				const start = box.uidnext === null ? ((await imap.uidsAfter(0)).at(-1) ?? 0) : Math.max(0, box.uidnext - 1);
 				if (cursor)
 					this.d.log.warn("email: the mailbox was rebuilt (UIDVALIDITY changed); reading only new mail", {});
 				else this.d.log.info("email: receiving starts with the next mail", { skipped: box.exists });

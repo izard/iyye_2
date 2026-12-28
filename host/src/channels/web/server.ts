@@ -33,7 +33,7 @@ import { admitOwnerWebMessage } from "../../kernel/admission.ts";
 import { type CommandExtras, handleOwnerCommand, isKnownCommand } from "../../kernel/commands.ts";
 import type { Logger } from "../../log.ts";
 import type { ModelManager } from "../../models/manager.ts";
-import type { Outbox, Resolution, Route } from "../../outbox/outbox.ts";
+import type { Doubt, Outbox, Resolution, Route } from "../../outbox/outbox.ts";
 import { getContact } from "../../state/contacts.ts";
 import { getEvent } from "../../state/events.ts";
 import { MODEL_CHANNELS } from "../../state/models.ts";
@@ -320,7 +320,7 @@ export class WebServer {
 					next_attempt_at: a.next_attempt_at,
 					last_error: a.last_error,
 					preview: (a.content ?? "").slice(0, 300),
-					in_doubt: chunks.some((c) => c.outcome === "unknown"),
+					in_doubt: this.d.outbox.inDoubt(a.id),
 					chunks: { total: chunks.length, delivered: chunks.filter((c) => c.outcome === "delivered").length },
 				};
 			});
@@ -338,10 +338,22 @@ export class WebServer {
 		if (!["unknown", "failed", "terminal_failure"].includes(action.state) || action.resolution === "dismiss") {
 			throw new HttpError(409, `action is ${action.state}${action.resolution ? ` (${action.resolution})` : ""}`);
 		}
-		if (resolution === "delivered" && !this.d.outbox.inDoubt(body.action_id)) {
-			throw new HttpError(409, "no part of it is in doubt: use Send again or Dismiss");
+		// What the owner was looking at: a second click or another tab must not decide about what came after.
+		const attempt = body.attempt;
+		if (attempt !== undefined && attempt !== action.attempts) {
+			throw new HttpError(409, "it has changed since: look at it again");
 		}
-		const after = await this.d.outbox.resolve(body.action_id, resolution as Resolution, "owner_web");
+		let seen: Doubt | undefined;
+		if (resolution === "delivered") {
+			const doubt = this.d.outbox.inDoubt(body.action_id);
+			if (!doubt) throw new HttpError(409, "no part of it is in doubt: use Send again or Dismiss");
+			if (typeof attempt !== "number" || typeof body.part !== "number") {
+				throw new HttpError(400, "part and attempt required to confirm a delivery");
+			}
+			if (body.part !== doubt.part) throw new HttpError(409, "it has changed since: look at it again");
+			seen = { part: body.part, attempt };
+		}
+		const after = await this.d.outbox.resolve(body.action_id, resolution as Resolution, "owner_web", seen);
 		json(res, 200, { state: after.state });
 	}
 

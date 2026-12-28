@@ -161,8 +161,8 @@ export class PlanRunner {
 
 	start(): void {
 		if (this.timer) return;
-		void this.tick();
-		this.timer = setInterval(() => void this.tick(), this.d.tickMs);
+		this.tickAlone();
+		this.timer = setInterval(() => this.tickAlone(), this.d.tickMs);
 		this.timer.unref();
 	}
 
@@ -170,6 +170,11 @@ export class PlanRunner {
 		if (this.timer) clearInterval(this.timer);
 		this.timer = null;
 		await this.running;
+	}
+
+	/** A pass nobody waits for: a failure is logged and the next one tries again (it must not end the host). */
+	private tickAlone(): void {
+		this.tick().catch((err) => this.d.log.error("plans: a pass failed", { error: (err as Error).message }));
 	}
 
 	/** Advance every authorized, active or suspended plan. Public for tests. */
@@ -289,7 +294,7 @@ export class PlanRunner {
 		}
 		const list = steps.map((s, i) => `  ${i + 1}. ${stepText(s)}`).join("\n");
 		if (auto) {
-			queueMicrotask(() => void this.tick());
+			queueMicrotask(() => this.tickAlone());
 			return {
 				id,
 				text: ownList
@@ -343,7 +348,7 @@ export class PlanRunner {
 			"proposed",
 		]);
 		if (!ok) return `plan ${p.id.slice(0, 8)} changed meanwhile; look again with /plan ${p.id.slice(0, 8)}`;
-		queueMicrotask(() => void this.tick());
+		queueMicrotask(() => this.tickAlone());
 		const blocked = stepsOf(p).some((s) => s.kind === "other");
 		return `approved: ${quote(p.intent)}${blocked ? " (it has a step no tool can do: it will stop there, suspended)" : ""}`;
 	}
@@ -366,7 +371,7 @@ export class PlanRunner {
 		steps[stepNo - 1] = { ...s, status: "done", done_by: by, done_at: this.iso() };
 		if (!updatePlan(this.d.db, p.id, this.iso(), { steps }, ["authorized", "active", "suspended"]))
 			return `plan ${p.id.slice(0, 8)} changed meanwhile; look again`;
-		queueMicrotask(() => void this.tick());
+		queueMicrotask(() => this.tickAlone());
 		const left = steps.filter((x) => x.status !== "done").length;
 		return `done: step ${stepNo} of plan ${p.id.slice(0, 8)} (${quote(s.description, 120)}); ${left ? `${left} step(s) left` : "every step is done"}`;
 	}
@@ -462,7 +467,7 @@ export class PlanRunner {
 				evidence: `${answer.slice(0, 1200)} [cites: ${fromTools.slice(0, 8).join(", ")}]`,
 			};
 			updatePlan(this.d.db, p.id, this.iso(), { steps });
-			void this.tick();
+			this.tickAlone();
 			return;
 		}
 		const why = !usedTools

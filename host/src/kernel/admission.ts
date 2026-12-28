@@ -29,7 +29,7 @@ import {
 import { advanceCursor } from "../state/cursors.ts";
 import type { Db } from "../state/db.ts";
 import { contactByEmail } from "../state/emails.ts";
-import { getEventByDedupKey, insertEventIfNew } from "../state/events.ts";
+import { getEventByDedupKey, hashedMailKey, insertEventIfNew } from "../state/events.ts";
 import { insertQueuedJob } from "../state/jobs.ts";
 
 export interface AdmissionDeps {
@@ -316,7 +316,8 @@ export function admitEmail(
 		else if (!mail.authenticated) {
 			reason = "unauthenticated";
 			if (known) spoofed = address;
-		} else if (getEventByDedupKey(db, dedupKey)) reason = "duplicate_message";
+		} else if (getEventByDedupKey(db, dedupKey) ?? getEventByDedupKey(db, hashedMailKey(dedupKey)))
+			reason = "duplicate_message";
 		else {
 			const since = startOfDay(deps.now());
 			const fromSender = (contactId: string) =>

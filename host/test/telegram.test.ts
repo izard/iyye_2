@@ -100,7 +100,7 @@ describe("telegram poller", () => {
 			 WHEN (SELECT external_ref FROM events WHERE id = NEW.trigger_event_id) = '${ids[1]}'
 			 BEGIN SELECT RAISE(ABORT, 'boom'); END`,
 		);
-		assert.equal(await p.pollOnce(), 1);
+		await assert.rejects(p.pollOnce(), /could not be recorded: boom/, "the loop waits before the next round");
 		assert.equal(getCursor(db, TELEGRAM_CURSOR), ids[0], "the cursor did not move past the failed update");
 		assert.equal(count(db, "SELECT COUNT(*) AS n FROM events"), 1);
 		db.exec("DROP TRIGGER fail_second");

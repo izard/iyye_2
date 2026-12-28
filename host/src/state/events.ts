@@ -1,6 +1,7 @@
 // Copyright 2026 Alexander Komarov
 // SPDX-License-Identifier: Apache-2.0
 
+import { createHash } from "node:crypto";
 import type { Channel } from "../channels/types.ts";
 import type { Db } from "./db.ts";
 
@@ -58,6 +59,16 @@ export function insertEventIfNew(db: Db, e: NewEvent): boolean {
 			e.dropReason,
 		);
 	return info.changes === 1;
+}
+
+/**
+ * A mail's dedup key without its Message-ID (which names the sender's domain): what `/forget` leaves, and
+ * admission still knows a second copy by. Any other key is returned as it is.
+ */
+export function hashedMailKey(dedupKey: string): string {
+	return dedupKey.startsWith("email:<")
+		? `email:sha256:${createHash("sha256").update(dedupKey).digest("hex")}`
+		: dedupKey;
 }
 
 export function getEventByDedupKey(db: Db, dedupKey: string): EventRow | undefined {

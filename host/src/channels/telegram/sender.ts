@@ -14,7 +14,7 @@
  *     429                            → not sent, retry after retry_after
  *     connection refused / DNS / connect timeout → not sent, retry
  *     400/401/403/404 or ok:false    → rejected (e.g. chat not found, bot blocked): no retry
- *     5xx, timeout or a dropped connection after the request was written
+ *     200 cut off or unreadable, 5xx, timeout or a dropped connection after the request was written
  *                                    → may have been sent: throws, so the action becomes unknown
  * - The bot token is part of every API URL, so it is scrubbed from every
  *   error before it can reach a log, an action or a receipt.
@@ -94,6 +94,9 @@ export class TelegramSender implements ChannelAdapter {
 		}
 		if (res.ok && body?.ok === true && typeof body.result?.message_id === "number") {
 			return { ok: true, level: "provider_accepted", providerRef: String(body.result.message_id) };
+		}
+		if (res.ok && body?.ok !== false) {
+			throw new TelegramUncertain("Telegram accepted the request, but its answer was cut off or unreadable");
 		}
 		const description = this.scrub(body?.description ?? `HTTP ${res.status}`);
 		if (res.status === 429) {

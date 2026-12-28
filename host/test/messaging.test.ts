@@ -390,7 +390,7 @@ describe("telegram_send (plan 0.008)", () => {
 		const t = forgetTarget(db, getContact(db, "jacob-1")!);
 		assert.ok(typeof t !== "string");
 		db.prepare("UPDATE actions SET state = 'queued' WHERE idempotency_key LIKE 'notice:send:%'").run();
-		assert.equal(forgetBusy(db, t.scopes), "1 message(s) to them are still being delivered");
+		assert.equal(forgetBusy(db, t.scopes), "1 message(s) to or for them are still being delivered");
 		db.prepare("UPDATE actions SET state = 'delivered' WHERE idempotency_key LIKE 'notice:send:%'").run();
 		forgetRecords(db, t, "owner_web", new Date().toISOString());
 		const dump = JSON.stringify([

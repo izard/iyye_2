@@ -240,6 +240,24 @@ describe("owner web chat", () => {
 			const body = { action_id: a.id, resolution: "dismiss" };
 			assert.equal((await http(s.port, "POST", "/api/actions/resolve", { cookie: auth.cookie, body })).status, 403);
 			assert.equal((await post("/api/actions/resolve", { action_id: a.id, resolution: "bogus" })).status, 400);
+			// A confirmation names the part and the attempt the owner saw; a stale one decides nothing.
+			const confirm = (more: object) =>
+				post("/api/actions/resolve", { action_id: a.id, resolution: "delivered", ...more });
+			assert.equal((await confirm({ part: 0, attempt: a.attempts })).status, 409, "nothing is in doubt");
+			s.db
+				.prepare(
+					"INSERT INTO receipts (action_id, chunk_index, adapter, level, outcome) VALUES (?, 1, 'telegram', 'none', 'unknown')",
+				)
+				.run(a.id);
+			const seen = (await http(s.port, "GET", "/api/actions", { cookie: auth.cookie })).body.actions as {
+				id: string;
+				in_doubt: unknown;
+			}[];
+			assert.deepEqual(seen.find((x) => x.id === a.id)!.in_doubt, { part: 1, attempt: a.attempts });
+			assert.equal((await confirm({})).status, 400);
+			assert.equal((await confirm({ part: 0, attempt: a.attempts })).status, 409);
+			assert.equal((await confirm({ part: 1, attempt: a.attempts + 1 })).status, 409);
+			assert.equal(s.outbox.get(a.id)!.resolution, null);
 			assert.deepEqual((await post("/api/actions/resolve", body)).body, { state: "terminal_failure" });
 			assert.equal(s.outbox.get(a.id)!.resolved_by, "owner_web");
 			assert.equal((await post("/api/actions/resolve", body)).status, 409);

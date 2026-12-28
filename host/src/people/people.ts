@@ -180,7 +180,9 @@ export class People {
 		if (typeof p === "string") return p;
 		const name = p.id === OWNER_CONTACT_ID ? "you" : p.display_name;
 		if (address.toLowerCase() === "none")
-			return clearEmail(this.d.db, p.id) ? `Removed the email address of ${name}.` : `${name} had no email address.`;
+			return clearEmail(this.d.db, p.id, this.d.now().toISOString())
+				? `Removed the email address of ${name}.`
+				: `${name} had no email address.`;
 		if (!validAddress(address))
 			return `refused: ${JSON.stringify(address.slice(0, 100))} is not one plain email address`;
 		const other = contactByEmail(this.d.db, address);

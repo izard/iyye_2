@@ -181,7 +181,10 @@ export function remindersChip(t: RemindersToday): string {
 	return parts.join(" · ");
 }
 
-/** Called by the outbox in the transaction that settles the commitment's action. */
+/**
+ * Called by the outbox in the transaction that settles the commitment's action. A failed one can still be
+ * fulfilled (or become unknown): the owner may have its action sent again.
+ */
 export function settleCommitment(
 	db: Db,
 	id: string,
@@ -190,6 +193,6 @@ export function settleCommitment(
 	reason: string | null = null,
 ): void {
 	db.prepare(
-		"UPDATE commitments SET state = ?, settled_at = ?, reason = ? WHERE id = ? AND state IN ('due', 'unknown')",
+		"UPDATE commitments SET state = ?, settled_at = ?, reason = ? WHERE id = ? AND state IN ('due', 'unknown', 'failed')",
 	).run(state, state === "unknown" ? null : at, reason, id);
 }
