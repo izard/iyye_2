@@ -35,7 +35,7 @@ import { getCommitment, quoteReminder, settleCommitment } from "../state/commitm
 import type { Db } from "../state/db.ts";
 import { type EventRow, getEvent } from "../state/events.ts";
 import { recordEpisode } from "../state/stm.ts";
-import { FORGOTTEN } from "../text.ts";
+import { errorText, FORGOTTEN } from "../text.ts";
 import { splitOffsets } from "./split.ts";
 
 /** A conversation's route: where a turn came from and where its reply goes. */
@@ -198,6 +198,8 @@ export class Outbox {
 	private readonly adapters = new Map<OutboundChannel, ChannelAdapter>();
 	private dispatcher: NodeJS.Timeout | null = null;
 	private readonly inFlight = new Set<Promise<unknown>>();
+	/** Actions an attempt of this process is working on now. */
+	private readonly working = new Set<string>();
 	private dispatching = false;
 
 	constructor(deps: OutboxDeps) {
@@ -237,9 +239,7 @@ export class Outbox {
 	start(): void {
 		if (this.dispatcher) return;
 		this.dispatcher = setInterval(() => {
-			this.dispatchDue().catch((err) =>
-				this.d.log.error("outbox: a retry pass failed", { error: (err as Error).message }),
-			);
+			this.dispatchDue().catch((err) => this.d.log.error("outbox: a retry pass failed", { error: errorText(err) }));
 		}, this.d.dispatchIntervalMs);
 		this.dispatcher.unref();
 	}
@@ -336,16 +336,37 @@ export class Outbox {
 		return p;
 	}
 
-	/** Retry every `failed` action whose wait has passed. */
+	/**
+	 * Actions left `sending` with no attempt at work: a database error broke one off, perhaps after the message
+	 * went out. Settled from their receipts as after a restart: never sent again when a part is in doubt.
+	 */
+	private settleBroken(): void {
+		for (const { id } of this.actionsInState("sending")) {
+			if (this.working.has(id)) continue;
+			try {
+				const after = this.reconcile(id);
+				this.d.log.warn("outbox: a broken-off delivery was settled", { actionId: id, state: after.state });
+			} catch (err) {
+				this.d.log.error("outbox: a broken-off delivery is not settled yet", {
+					actionId: id,
+					error: errorText(err),
+				});
+			}
+		}
+	}
+
+	/** Settle what a database error broke off, send what is queued, and retry each `failed` action that is due. */
 	async dispatchDue(): Promise<number> {
 		if (this.dispatching || this.d.held()) return 0;
 		this.dispatching = true;
 		try {
-			// Iyye's own messages queued while asleep go out once awake.
-			const held = this.d.db
-				.prepare("SELECT id FROM actions WHERE state = 'queued' AND kind = 'status' ORDER BY created_at")
-				.all() as { id: string }[];
-			for (const { id } of held) await this.send(id);
+			this.settleBroken();
+			// Iyye's own messages queued while asleep, and anything broken off before it was sent.
+			for (const { id } of this.actionsInState("queued")) {
+				await this.send(id).catch((err) =>
+					this.d.log.error("outbox: a queued action was not sent", { actionId: id, error: errorText(err) }),
+				);
+			}
 			const due = this.d.db
 				.prepare("SELECT id FROM actions WHERE state = 'failed' AND next_attempt_at <= ? ORDER BY next_attempt_at")
 				.all(this.iso()) as { id: string }[];
@@ -513,7 +534,19 @@ export class Outbox {
 		const row = this.get(actionId);
 		if (!row) throw new Error(`no action ${actionId}`);
 		if (claimed !== 1) return row; // someone else has it, or it is not queued
-		if (row.content === FORGOTTEN) {
+		this.working.add(actionId);
+		try {
+			return await this.transmit(row);
+		} finally {
+			this.working.delete(actionId);
+		}
+	}
+
+	/** Send a claimed action's undelivered parts, in order. */
+	private async transmit(row: ActionRow): Promise<ActionRow> {
+		const actionId = row.id;
+		// Redacted by `/forget`: the text no longer matches its hash (a message may itself read "[forgotten]").
+		if (row.content === FORGOTTEN && row.content_hash !== sha256(FORGOTTEN)) {
 			this.terminal(row, "its words were forgotten (/forget)");
 			return this.get(actionId)!;
 		}
@@ -537,7 +570,7 @@ export class Outbox {
 				result = await adapter.sendChunk(action, { index: c.chunk_index, total: chunks.length, text });
 			} catch (err) {
 				// It may have been sent: never guess, never resend automatically.
-				const error = (err as Error).message;
+				const error = errorText(err);
 				this.setChunk(actionId, c.chunk_index, "unknown", { ok: false, level: c.level, error });
 				this.setState(actionId, "unknown", error);
 				this.d.log.error("outbox: send outcome unknown", { actionId, chunk: c.chunk_index, error });

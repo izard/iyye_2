@@ -128,6 +128,7 @@ import { getThinkingDepth, seedSelectedModel } from "./state/models.ts";
 import { recentSentNote, sentReport } from "./state/sent.ts";
 import { recordIyyeEntry } from "./state/stm.ts";
 import { appendFeed } from "./state/web.ts";
+import { errorText } from "./text.ts";
 import { PLAN_STEP_SCOPE, ToolBroker, type Toolkit } from "./tools/broker.ts";
 import { emailToolkit } from "./tools/email.ts";
 import { historyToolkit } from "./tools/history.ts";
@@ -1217,21 +1218,29 @@ async function main(): Promise<number> {
 	});
 	// Every minute, each service's state, since when and its last error (the self-preservation evidence).
 	let serviceTimer: NodeJS.Timeout | null = null;
-	const watchServices = () =>
-		recordServices(
-			db,
-			() => ({
-				"the model router": { state: models.state },
-				"long-term memory": config.memory.enabled ? memory.status : { state: "disabled" },
-				"the decision service": decisions.status,
-				"web search": searxng.status,
-				Telegram: poller ? poller.status : { state: "disabled" },
-				// Plan 0.012: an outage of the other machine is one visible service state, not stalled work.
-				...(remote ? { [`the background model on ${remote.endpoint}`]: remote.status } : {}),
-				...(thinkingRemote ? { [`the thinking model on ${thinkingRemote.endpoint}`]: thinkingRemote.status } : {}),
-			}),
-			new Date(),
-		);
+	const watchServices = () => {
+		// Once a minute from a timer: a locked database costs one record, never the host.
+		try {
+			recordServices(
+				db,
+				() => ({
+					"the model router": { state: models.state },
+					"long-term memory": config.memory.enabled ? memory.status : { state: "disabled" },
+					"the decision service": decisions.status,
+					"web search": searxng.status,
+					Telegram: poller ? poller.status : { state: "disabled" },
+					// Plan 0.012: an outage of the other machine is one visible service state, not stalled work.
+					...(remote ? { [`the background model on ${remote.endpoint}`]: remote.status } : {}),
+					...(thinkingRemote
+						? { [`the thinking model on ${thinkingRemote.endpoint}`]: thinkingRemote.status }
+						: {}),
+				}),
+				new Date(),
+			);
+		} catch (err) {
+			log.warn("services: their state was not recorded", { error: errorText(err) });
+		}
+	};
 	const motivation = new MotivationTracker({
 		db,
 		log,

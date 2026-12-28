@@ -34,6 +34,7 @@ import { forgetReplyReviews } from "../decisions/reply-review.ts";
 import { forgetBeliefs, forgetEvidenceOf } from "../facts/beliefs.ts";
 import { factDocId, queueDocDeletions, queueFactDocDeletions } from "../facts/night.ts";
 import { forgetFacts } from "../facts/store.ts";
+import { OWNER_EMAIL_CONTACT_ID } from "../kernel/admission.ts";
 import { forgetRoutineTexts } from "../kernel/routines.ts";
 import type { Logger } from "../log.ts";
 import { forgetMotivationRecords } from "../motivation/actor.ts";
@@ -41,6 +42,7 @@ import { forgetHostLabels } from "../self/lan.ts";
 import { forgetSelfFacts } from "../self/model.ts";
 import { accountsOf, type Contact, OWNER_CONTACT_ID, resolvePerson, scopeFor } from "../state/contacts.ts";
 import type { Db } from "../state/db.ts";
+import { addressesOf, emailHolderAt } from "../state/emails.ts";
 import { getEvent, hashedMailKey } from "../state/events.ts";
 import { getKv, setKv } from "../state/kv.ts";
 import { mediaPath } from "../state/media.ts";
@@ -419,21 +421,29 @@ export function forgetRecords(db: Db, t: ForgetTarget, by: string, at: string): 
 		).run(JSON.stringify({ channel: "email", to: FORGOTTEN, subject: FORGOTTEN }), ...t.scopes);
 		const accounts = [t.person.id, ...accountsOf(db, t.person.id).map((a) => a.id)];
 		const am = accounts.map(() => "?").join(", ");
-		const mailRows = db
-			.prepare(
-				// An address they used to have counts for the mail of that time, and for later mail unless it is
-				// someone else's by now.
-				`SELECT id, event_id FROM email_inbox m
-				 WHERE contact_id IN (${am}) OR lower(from_address) IN (
-					SELECT lower(external_id) FROM channel_bindings WHERE channel = 'email' AND contact_id IN (${am})
-					UNION SELECT lower(address) FROM contact_emails WHERE contact_id IN (${am}))
-				 OR (contact_id IS NULL AND EXISTS (
-					SELECT 1 FROM contact_email_history h WHERE h.contact_id IN (${am}) AND h.address = lower(m.from_address)
-					AND (m.received_at <= h.replaced_at OR NOT (
-						EXISTS (SELECT 1 FROM contact_emails c WHERE lower(c.address) = h.address)
-						OR EXISTS (SELECT 1 FROM channel_bindings b WHERE b.channel = 'email' AND lower(b.external_id) = h.address)))))`,
-			)
-			.all(...accounts, ...accounts, ...accounts, ...accounts) as { id: string; event_id: string | null }[];
+		// A mail admitted as someone's is that person's alone, whoever has its address now. One that names nobody
+		// (dropped before admission) is whose address it was then: an address may pass from person to person.
+		const theirs = (id: string | null) =>
+			id !== null && accounts.includes(id === OWNER_CONTACT_ID ? OWNER_EMAIL_CONTACT_ID : id);
+		const addresses = addressesOf(
+			db,
+			accounts.includes(OWNER_EMAIL_CONTACT_ID) ? [...accounts, OWNER_CONTACT_ID] : accounts,
+		);
+		const mailRows = (
+			db
+				.prepare(
+					`SELECT id, event_id, contact_id, from_address, received_at FROM email_inbox
+					 WHERE contact_id IN (${am})
+					 OR (contact_id IS NULL AND lower(from_address) IN (${addresses.map(() => "?").join(", ")}))`,
+				)
+				.all(...accounts, ...addresses) as {
+				id: string;
+				event_id: string | null;
+				contact_id: string | null;
+				from_address: string;
+				received_at: string;
+			}[]
+		).filter((m) => m.contact_id !== null || theirs(emailHolderAt(db, m.from_address, m.received_at)));
 		for (const m of mailRows) {
 			db.prepare(
 				"UPDATE email_inbox SET subject = ?, from_name = NULL, from_address = ?, message_id = NULL WHERE id = ?",

@@ -29,7 +29,7 @@ import { type ChannelAdapter, Outbox, type OutboxDeps, type SendResult } from ".
 import { runShutdown } from "../src/process/shutdown.ts";
 import { getCommitment, insertCommitment } from "../src/state/commitments.ts";
 import { getContact } from "../src/state/contacts.ts";
-import { type Db, openDb } from "../src/state/db.ts";
+import { type Db, migrate, openDb } from "../src/state/db.ts";
 import { clearEmail, setEmail } from "../src/state/emails.ts";
 import { getEvent } from "../src/state/events.ts";
 import { getJob, markJobRunning } from "../src/state/jobs.ts";
@@ -146,7 +146,7 @@ describe("/forget", () => {
 		const db = openDb(":memory:");
 		contact(db, "julia", "Julia");
 		contact(db, "ann", "Ann");
-		setEmail(db, "julia", "shared@corp.example", "owner_web", "t");
+		setEmail(db, "julia", "shared@corp.example", "owner_web", "2026-11-01T00:00:00.000Z");
 		const hers = mail(db, "shared@corp.example");
 		db.prepare("UPDATE email_inbox SET received_at = '2026-12-01T00:00:00.000Z'").run();
 		clearEmail(db, "julia", "2026-12-02T00:00:00.000Z");
@@ -155,6 +155,85 @@ describe("/forget", () => {
 		forget(db, "julia");
 		assert.doesNotMatch(getEvent(db, hers.eventId)!.payload_json, /shared@corp/);
 		assert.match(getEvent(db, anns.eventId)!.payload_json, /shared@corp/);
+	});
+
+	test("an address passed on, authenticated mail or not: each keeps their own records, whoever is forgotten", () => {
+		const T = (day: number) => `2026-12-0${day}T00:00:00.000Z`;
+		for (const authenticated of [true, false])
+			for (const gone of ["julia", "ann"]) {
+				const db = openDb(":memory:");
+				contact(db, "julia", "Julia");
+				contact(db, "ann", "Ann");
+				const day = (n: number) => {
+					const r = mail(db, "shared@corp.example", { authenticated });
+					db.prepare("UPDATE email_inbox SET received_at = ? WHERE event_id = ?").run(T(n), r.eventId);
+				};
+				// Julia's on days 1-3, Ann's on 3-5, and Julia's again from day 5 to 7.
+				setEmail(db, "julia", "shared@corp.example", "owner_web", T(1));
+				day(2);
+				clearEmail(db, "julia", T(3));
+				setEmail(db, "ann", "shared@corp.example", "owner_web", T(3));
+				day(4);
+				clearEmail(db, "ann", T(5));
+				setEmail(db, "julia", "shared@corp.example", "owner_web", T(5));
+				day(6);
+				clearEmail(db, "julia", T(7));
+				setEmail(db, "ann", "shared@corp.example", "owner_web", T(7));
+				day(8);
+				forget(db, gone);
+				const left = db.prepare("SELECT from_address FROM email_inbox ORDER BY received_at").pluck().all();
+				const [a, b] =
+					gone === "julia" ? ["[forgotten]", "shared@corp.example"] : ["shared@corp.example", "[forgotten]"];
+				assert.deepEqual(left, [a, b, a, b], `${gone} forgotten, authenticated: ${authenticated}`);
+			}
+	});
+
+	test("an account created by a mail, whose address the owner then stored as their own", () => {
+		const db = openDb(":memory:");
+		mail(db, "me@home.example", { authenticated: true });
+		const account = db.prepare("SELECT contact_id FROM email_inbox").pluck().get() as string;
+		setEmail(db, "owner", "me@home.example", "owner_web", new Date().toISOString());
+		const mine = mail(db, "me@home.example", { authenticated: true });
+		forget(db, account);
+		assert.match(getEvent(db, mine.eventId)!.payload_json, /me@home/);
+		assert.deepEqual(db.prepare("SELECT from_address FROM email_inbox ORDER BY uid").pluck().all(), [
+			"[forgotten]",
+			"me@home.example",
+		]);
+	});
+
+	test("migration 054 repairs mail forgotten earlier: the Message-ID and the owner's notice", () => {
+		const db = openDb(":memory:");
+		contact(db, "julia", "Julia");
+		setEmail(db, "julia", "julia@corp.example", "owner_web", "t");
+		const id = "<private-id@corp.example>";
+		mail(db, "julia@corp.example", { authenticated: true, id });
+		const dropped = mail(db, "julia@corp.example");
+		const inboxId = db.prepare("SELECT id FROM email_inbox WHERE event_id = ?").pluck().get(dropped.eventId);
+		db.prepare(
+			`INSERT INTO actions (id, kind, route_json, content_hash, content, idempotency_key, state, created_at)
+			 VALUES ('n', 'status', '{}', 'h', 'from julia@corp.example', ?, 'delivered', 't')`,
+		).run(`notice:email-unverified:${inboxId}`);
+		// As the old /forget left it, before 054.
+		db.exec(`UPDATE email_inbox SET from_address = '[forgotten]', subject = '[forgotten]', message_id = NULL;
+			UPDATE events SET payload_json = '{}';
+			DELETE FROM contact_emails;
+			DROP TABLE contact_email_history;
+			CREATE TABLE contact_email_history (contact_id TEXT NOT NULL, address TEXT NOT NULL, replaced_at TEXT NOT NULL);
+			INSERT INTO contact_email_history VALUES ('julia', 'old@corp.example', 't2');
+			DELETE FROM schema_migrations WHERE name = '054_email_holders.sql'`);
+		assert.deepEqual(migrate(db), ["054_email_holders.sql"]);
+		const all = JSON.stringify([db.prepare("SELECT * FROM events").all(), db.prepare("SELECT * FROM actions").all()]);
+		assert.doesNotMatch(all, /private-id|julia@corp/);
+		assert.deepEqual(db.prepare("SELECT * FROM contact_email_history").all(), [
+			{ contact_id: "julia", address: "old@corp.example", held_from: null, replaced_at: "t2" },
+		]);
+		const again = mail(db, "julia@corp.example", { authenticated: true, id });
+		assert.equal(again.outcome === "dropped" && again.reason, "duplicate_message", "the same hash as /forget's");
+		assert.ok(
+			db.prepare("SELECT 1 FROM events WHERE dedup_key = ?").get(`email:1:${uid - 1}`),
+			"no Message-ID: kept",
+		);
 	});
 
 	test("a mail's Message-ID goes, and a second copy of the mail is still known", () => {
@@ -231,6 +310,65 @@ describe("outbox", () => {
 			outbox.receipts(a.id).map((r) => r.outcome),
 			["delivered", "delivered", "unknown"],
 		);
+	});
+
+	test("a message that itself reads [forgotten] is sent", async () => {
+		const sent: string[] = [];
+		const outbox = outboxOf(openDb(":memory:"), (t) => {
+			sent.push(t);
+			return OK;
+		});
+		const route = { channel: "telegram", chatId: 7 } as const;
+		assert.equal((await outbox.sendOwn({ key: "k", route, content: "[forgotten]" })).state, "delivered");
+		assert.deepEqual(sent, ["[forgotten]"]);
+	});
+
+	test("a database error around a send is settled by the next pass: never sent twice, unsure stays unsure", async () => {
+		const cases = [
+			// Where the error strikes, and what the next pass makes of it.
+			["actions", "NEW.state = 'delivered'", "delivered", "settled", 1],
+			["receipts", "NEW.outcome = 'delivered'", "unknown", "running", 1],
+			["receipts", "NEW.outcome = 'sending'", "delivered", "settled", 1],
+			["actions", "NEW.state = 'sending'", "delivered", "settled", 1],
+		] as const;
+		for (const [table, when, action, job, sends] of cases) {
+			const db = openDb(":memory:");
+			let sent = 0;
+			const outbox = outboxOf(db, () => {
+				sent++;
+				return OK;
+			});
+			const e = telegram(db, "hi");
+			db.exec(
+				`CREATE TEMP TRIGGER t BEFORE UPDATE ON ${table} WHEN ${when} BEGIN SELECT RAISE(ABORT, 'disk full'); END`,
+			);
+			await scheduler(db, outbox, async () => ({ ok: true, text: "answer", model: "m" })).step();
+			assert.equal(getJob(db, e.jobId)!.status, "running");
+			db.exec("DROP TRIGGER t");
+			await outbox.dispatchDue();
+			await outbox.dispatchDue();
+			const state = db.prepare("SELECT state FROM actions WHERE job_id = ?").pluck().get(e.jobId);
+			assert.deepEqual([state, getJob(db, e.jobId)!.status, sent], [action, job, sends], `${table}: ${when}`);
+		}
+	});
+
+	test("a send still under way is not taken for a broken-off one", async () => {
+		const db = openDb(":memory:");
+		let finish: (r: SendResult) => void = () => {};
+		const adapter: ChannelAdapter = {
+			channel: "telegram",
+			maxChunkChars: 4096,
+			sendChunk: () =>
+				new Promise((r) => {
+					finish = r;
+				}),
+		};
+		const outbox = new Outbox({ db, log: silentLogger, adapters: [adapter] });
+		const p = outbox.sendOwn({ key: "k", route: { channel: "telegram", chatId: 7 }, content: "hi" });
+		await outbox.dispatchDue();
+		assert.equal(outbox.actionsInState("sending").length, 1);
+		finish(OK);
+		assert.equal((await p).state, "delivered");
 	});
 
 	test("a failed reminder sent again is fulfilled; a failed mail reply sent again is answered in the inbox", async () => {
@@ -346,6 +484,72 @@ describe("scheduler", () => {
 		await s.step();
 		assert.equal(getEvent(db, lost.eventId)!.status, "answered");
 		assert.equal(getJob(db, held.jobId)!.status, "running");
+	});
+
+	test("a lease that cannot be renewed (the database is locked) never ends the host", async () => {
+		const dir = mkdtempSync(join(tmpdir(), "iyye-lease-"));
+		try {
+			const db = openDb(join(dir, "x.db"));
+			db.pragma("busy_timeout = 20");
+			const other = openDb(join(dir, "x.db"));
+			const warned: string[] = [];
+			const e = telegram(db, "hi");
+			const s = scheduler(
+				db,
+				outboxOf(db, () => OK),
+				async () => {
+					other.exec("BEGIN IMMEDIATE");
+					await waitFor(() => warned.length > 0);
+					other.exec("ROLLBACK");
+					return { ok: true, text: "answer", model: "m" };
+				},
+				{ leaseMs: 900, log: { ...silentLogger, warn: (m: string) => warned.push(m) } },
+			);
+			await s.step(); // an exception in the timer would fail this test
+			assert.match(warned[0]!, /lease was not renewed/);
+			assert.equal(getJob(db, e.jobId)!.status, "settled");
+			db.close();
+			other.close();
+		} finally {
+			rmSync(dir, { recursive: true, force: true });
+		}
+	});
+
+	test("stopped while the model is awaited: an overdue job stays queued, a granted model is given back", async () => {
+		for (const granted of [false, true]) {
+			const db = openDb(":memory:");
+			const e = telegram(db, "hi");
+			db.prepare("UPDATE jobs SET created_at = '2000-01-01T00:00:00Z'").run();
+			let answer: ((lease: unknown) => void) | null = null;
+			let released = 0;
+			const sent: string[] = [];
+			const s = scheduler(
+				db,
+				outboxOf(db, (t) => {
+					sent.push(t);
+					return OK;
+				}),
+				async () => ({ ok: true, text: "answer", model: "m" }),
+				{
+					models: {
+						selected: () => "m",
+						acquire: () =>
+							new Promise((r) => {
+								answer = r;
+							}),
+						onRouterLost: () => {},
+					},
+				},
+			);
+			s.start();
+			await waitFor(() => answer !== null);
+			const stopped = s.stop();
+			answer!(granted ? { model: "m", valid: () => true, release: () => released++ } : { ok: false, message: "x" });
+			await stopped;
+			assert.equal(getJob(db, e.jobId)!.status, "queued");
+			assert.deepEqual(sent, []);
+			assert.equal(released, granted ? 1 : 0);
+		}
 	});
 
 	test("a job waiting for the device when Iyye stops stays queued", async () => {
@@ -540,12 +744,14 @@ test("shutdown: every step runs, in order, whatever fails", async () => {
 				},
 			],
 			["plans", async () => Promise.reject(new Error("async"))],
+			["voice", () => Promise.reject(null)],
+			["mood", () => Promise.reject(undefined)],
 			["models", async () => ran.push("models")],
 		],
 		silentLogger,
 	);
 	assert.deepEqual(ran, ["web", "models"]);
-	assert.deepEqual(failed, ["memory", "plans"]);
+	assert.deepEqual(failed, ["memory", "plans", "voice", "mood"]);
 });
 
 test("times that do not exist are refused", () => {

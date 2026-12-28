@@ -51,6 +51,7 @@ import {
 	requeueJob,
 } from "../state/jobs.ts";
 import { emailSession } from "../state/sessions.ts";
+import { errorText } from "../text.ts";
 import { OWNER_EMAIL_CONTACT_ID } from "./admission.ts";
 import { DeviceSlot } from "./device.ts";
 
@@ -218,7 +219,7 @@ export class Scheduler {
 			try {
 				worked = await this.step();
 			} catch (err) {
-				this.d.log.error("scheduler: step failed", { error: (err as Error).message });
+				this.d.log.error("scheduler: step failed", { error: errorText(err) });
 			}
 			if (!worked && this.running) await this.idle();
 		}
@@ -260,6 +261,11 @@ export class Scheduler {
 			const lease = model
 				? await this.d.models.acquire(model)
 				: { ok: false, message: `no model is selected for ${event.channel}` };
+			if (this.stopping) {
+				// Stopped while the model was awaited: the job stays queued, and nobody is told it failed.
+				if ("release" in lease) lease.release();
+				return false;
+			}
 			if (!("release" in lease)) {
 				blocked.add(job.scope);
 				// A busy refusal (a model is loading) clears by itself: keep waiting, never fail for it.
@@ -283,14 +289,14 @@ export class Scheduler {
 					else await this.run(job, event, lease, mail);
 				} catch (err) {
 					// Something unexpected: the job must not stay `running` with nobody working on it.
-					this.d.log.error("scheduler: a job broke off", { jobId: job.id, error: (err as Error).message });
-					if (this.abandoned(job.id)) await this.fail(job, event, `error: ${(err as Error).message}`);
+					this.d.log.error("scheduler: a job broke off", { jobId: job.id, error: errorText(err) });
+					if (this.abandoned(job.id)) await this.fail(job, event, `error: ${errorText(err)}`);
 				} finally {
 					releaseDevice();
 					try {
 						this.d.onDeviceTime?.(job.id, this.d.now().getTime() - t0);
 					} catch (err) {
-						this.d.log.warn("scheduler: device time not recorded", { error: (err as Error).message });
+						this.d.log.warn("scheduler: device time not recorded", { error: errorText(err) });
 					}
 				}
 			} finally {
@@ -301,6 +307,22 @@ export class Scheduler {
 		return false;
 	}
 
+	/** Renews a running job's lease until cleared. A renewal that fails (a locked database) is tried again. */
+	private renewing(jobId: string): NodeJS.Timeout {
+		const renew = setInterval(
+			() => {
+				try {
+					renewLease(this.d.db, jobId, new Date(this.d.now().getTime() + this.d.leaseMs).toISOString());
+				} catch (err) {
+					this.d.log.warn("scheduler: a lease was not renewed", { jobId, error: errorText(err) });
+				}
+			},
+			Math.max(1000, Math.floor(this.d.leaseMs / 3)),
+		);
+		renew.unref();
+		return renew;
+	}
+
 	/** Still `running`, with nothing handed to the outbox (which would settle it). */
 	private abandoned(jobId: string): boolean {
 		return getJob(this.d.db, jobId)?.status === "running" && actionCountForJob(this.d.db, jobId) === 0;
@@ -309,10 +331,12 @@ export class Scheduler {
 	/**
 	 * Jobs left `running` whose lease ran out: jobs run one at a time and renew their lease, so between two
 	 * jobs such a one has nobody working on it. As after a restart (`recover`): once more, then it fails.
+	 * One whose answer reached the outbox is settled there (`Outbox.dispatchDue`).
 	 */
 	private async reclaim(): Promise<void> {
 		const now = this.d.now().getTime();
 		for (const job of jobsInState(this.d.db, "running")) {
+			if (this.stopping) return;
 			if (!job.lease_until || Date.parse(job.lease_until) > now || !this.abandoned(job.id)) continue;
 			const event = getEvent(this.d.db, job.trigger_event_id);
 			this.d.log.warn("scheduler: a job's lease ran out", { jobId: job.id, attempt: job.attempt });
@@ -359,17 +383,13 @@ export class Scheduler {
 		markJobRunning(this.d.db, job.id, lease.model, new Date(this.d.now().getTime() + this.d.leaseMs).toISOString());
 		const abort = new AbortController();
 		this.current = { jobId: job.id, abort, reason: null };
-		const renew = setInterval(
-			() => renewLease(this.d.db, job.id, new Date(this.d.now().getTime() + this.d.leaseMs).toISOString()),
-			Math.max(1000, Math.floor(this.d.leaseMs / 3)),
-		);
-		renew.unref();
+		const renew = this.renewing(job.id);
 		let result: TurnResult;
 		let reason: "router_lost" | "shutdown" | null = null;
 		try {
 			result = await this.d.email.turn(event, lease.model, abort.signal);
 		} catch (err) {
-			result = { ok: false, reason: "error", message: (err as Error).message };
+			result = { ok: false, reason: "error", message: errorText(err) };
 		} finally {
 			clearInterval(renew);
 			reason = this.current?.reason ?? null;
@@ -445,18 +465,14 @@ export class Scheduler {
 		const abort = new AbortController();
 		this.current = { jobId: job.id, abort, reason: null };
 		const stopTyping = this.startTyping(Outbox.routeFor(event));
-		const renew = setInterval(
-			() => renewLease(this.d.db, job.id, new Date(this.d.now().getTime() + this.d.leaseMs).toISOString()),
-			Math.max(1000, Math.floor(this.d.leaseMs / 3)),
-		);
-		renew.unref();
+		const renew = this.renewing(job.id);
 		let profile: BoundProfile | null = null;
 		try {
 			// The bound profile (owner decision 13) is for chats; a mail turn has none.
 			profile = mail ? null : (this.d.bindProfile?.(job.id, event) ?? null);
 		} catch (err) {
 			this.d.log.warn("scheduler: the profile was not bound; the turn runs without it", {
-				error: (err as Error).message,
+				error: errorText(err),
 			});
 		}
 		let result: TurnResult;
@@ -482,7 +498,7 @@ export class Scheduler {
 				mind: profile?.mind ?? null,
 			});
 		} catch (err) {
-			result = { ok: false, reason: "error", message: (err as Error).message };
+			result = { ok: false, reason: "error", message: errorText(err) };
 		} finally {
 			stopTyping();
 			clearInterval(renew);
@@ -510,7 +526,7 @@ export class Scheduler {
 			try {
 				voiced.record(action.id);
 			} catch (err) {
-				this.d.log.warn("scheduler: the voice attempt was not recorded", { error: (err as Error).message });
+				this.d.log.warn("scheduler: the voice attempt was not recorded", { error: errorText(err) });
 			}
 		} else {
 			await this.fail(job, event, `${result.reason}: ${result.message}`);
@@ -531,7 +547,7 @@ export class Scheduler {
 		try {
 			return await this.d.rephrase(event, text, abort.signal, profile);
 		} catch (err) {
-			this.d.log.warn("scheduler: the voice failed, the original goes out", { error: (err as Error).message });
+			this.d.log.warn("scheduler: the voice failed, the original goes out", { error: errorText(err) });
 			return keep;
 		} finally {
 			stopTyping();

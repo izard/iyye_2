@@ -1,6 +1,7 @@
 // Copyright 2026 Alexander Komarov
 // SPDX-License-Identifier: Apache-2.0
 
+import { createHash } from "node:crypto";
 import { readdirSync, readFileSync } from "node:fs";
 import Database from "better-sqlite3";
 
@@ -36,6 +37,10 @@ export const FOREIGN_KEYS_OFF = "-- iyye: foreign_keys off";
  * migration leaves no partial schema behind. Re-running is a no-op.
  */
 export function migrate(db: Db): string[] {
+	// For migrations that must hash what they redact; SQLite has no hash function of its own.
+	db.function("iyye_sha256", { deterministic: true }, (text) =>
+		createHash("sha256").update(String(text)).digest("hex"),
+	);
 	db.exec(`CREATE TABLE IF NOT EXISTS schema_migrations (
 		name TEXT PRIMARY KEY,
 		applied_at TEXT NOT NULL

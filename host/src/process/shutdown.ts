@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: Apache-2.0
 
 import type { Logger } from "../log.ts";
+import { errorText } from "../text.ts";
 
 export type ShutdownStep = readonly [name: string, stop: () => unknown];
 
@@ -16,7 +17,7 @@ export async function runShutdown(steps: readonly ShutdownStep[], log: Logger): 
 			await stop();
 		} catch (err) {
 			failed.push(name);
-			log.error("shutdown: a step failed; going on", { step: name, error: (err as Error).message });
+			log.error("shutdown: a step failed; going on", { step: name, error: errorText(err) });
 		}
 	}
 	return failed;

@@ -63,12 +63,12 @@ export function insertEventIfNew(db: Db, e: NewEvent): boolean {
 
 /**
  * A mail's dedup key without its Message-ID (which names the sender's domain): what `/forget` leaves, and
- * admission still knows a second copy by. Any other key is returned as it is.
+ * admission still knows a second copy by. A key without one (`email:<uidvalidity>:<uid>`) stays as it is.
  */
 export function hashedMailKey(dedupKey: string): string {
-	return dedupKey.startsWith("email:<")
-		? `email:sha256:${createHash("sha256").update(dedupKey).digest("hex")}`
-		: dedupKey;
+	return /^email:(?:\d+:\d+|sha256:[0-9a-f]{64})$/.test(dedupKey)
+		? dedupKey
+		: `email:sha256:${createHash("sha256").update(dedupKey).digest("hex")}`;
 }
 
 export function getEventByDedupKey(db: Db, dedupKey: string): EventRow | undefined {

@@ -69,17 +69,50 @@ export function contactByEmail(db: Db, address: string): string | null {
 /** Keep an address that is about to be replaced or removed: `/forget` finds the person's old mail by it. */
 function keepOldEmail(db: Db, contactId: string, at: string): void {
 	db.prepare(
-		`INSERT INTO contact_email_history (contact_id, address, replaced_at)
-		 SELECT contact_id, lower(address), ? FROM contact_emails WHERE contact_id = ?
-		 ON CONFLICT (contact_id, address) DO UPDATE SET replaced_at = excluded.replaced_at`,
+		`INSERT INTO contact_email_history (contact_id, address, held_from, replaced_at)
+		 SELECT contact_id, lower(address), set_at, ? FROM contact_emails WHERE contact_id = ?`,
 	).run(at, contactId);
+}
+
+/** Every address someone has or had: stored by the owner (now or earlier), or that an earlier mail came from. */
+export function addressesOf(db: Db, contactIds: readonly string[]): string[] {
+	const marks = contactIds.map(() => "?").join(", ");
+	return (
+		db
+			.prepare(
+				`SELECT lower(address) AS a FROM contact_emails WHERE contact_id IN (${marks})
+				 UNION SELECT address FROM contact_email_history WHERE contact_id IN (${marks})
+				 UNION SELECT lower(external_id) FROM channel_bindings WHERE channel = 'email' AND contact_id IN (${marks})`,
+			)
+			.all(...contactIds, ...contactIds, ...contactIds) as { a: string }[]
+	).map((r) => r.a);
+}
+
+/**
+ * Whose address it was at a time, for a mail that names nobody (dropped before admission): the person the
+ * owner had stored it for, else the account an earlier mail had created; when nobody held it then, the next
+ * one to, else the last one who did. Null: nobody ever.
+ */
+export function emailHolderAt(db: Db, address: string, at: string): string | null {
+	const claims = db
+		.prepare(
+			`SELECT contact_id AS id, set_at AS since, NULL AS until, 1 AS stored FROM contact_emails WHERE lower(address) = @a
+			 UNION ALL SELECT contact_id, coalesce(held_from, ''), replaced_at, 1 FROM contact_email_history WHERE address = @a
+			 UNION ALL SELECT contact_id, created_at, NULL, 0 FROM channel_bindings WHERE channel = 'email' AND lower(external_id) = @a
+			 ORDER BY since`,
+		)
+		.all({ a: address.toLowerCase() }) as { id: string; since: string; until: string | null; stored: number }[];
+	const then = claims.filter((c) => c.since <= at && (c.until === null || at <= c.until));
+	const last = [...claims].sort((a, b) => ((a.until ?? "") < (b.until ?? "") ? -1 : 1)).at(-1);
+	return (then.findLast((c) => c.stored) ?? then.at(-1) ?? claims.find((c) => c.since > at) ?? last)?.id ?? null;
 }
 
 export function setEmail(db: Db, contactId: string, address: string, by: string, at: string): void {
 	if (emailOf(db, contactId)?.toLowerCase() !== address.toLowerCase()) keepOldEmail(db, contactId, at);
 	db.prepare(
 		`INSERT INTO contact_emails (contact_id, address, set_by, set_at) VALUES (?, ?, ?, ?)
-		 ON CONFLICT (contact_id) DO UPDATE SET address = excluded.address, set_by = excluded.set_by, set_at = excluded.set_at`,
+		 ON CONFLICT (contact_id) DO UPDATE SET address = excluded.address, set_by = excluded.set_by,
+			set_at = CASE WHEN lower(address) = lower(excluded.address) THEN set_at ELSE excluded.set_at END`,
 	).run(contactId, address, by, at);
 }
 
