@@ -20,7 +20,13 @@
 import { clockTime } from "../local-time.ts";
 import type { Logger } from "../log.ts";
 import type { Route } from "../outbox/outbox.ts";
-import { type Commitment, dueCommitments, insertCommitment, quoteReminder } from "../state/commitments.ts";
+import {
+	type Commitment,
+	dueCommitments,
+	getCommitment,
+	insertCommitment,
+	quoteReminder,
+} from "../state/commitments.ts";
 import type { Db } from "../state/db.ts";
 import { describeAt } from "./when.ts";
 
@@ -80,7 +86,11 @@ export class CommitmentClock {
 	private async pass(): Promise<void> {
 		if (this.d.mode() !== "awake") return; // asleep: it waits for the morning
 		const now = this.d.now();
-		for (const c of dueCommitments(this.d.db, now.toISOString())) {
+		for (const { id } of dueCommitments(this.d.db, now.toISOString())) {
+			// Read again: while an earlier one was being sent, this one may have been cancelled or forgotten.
+			// Nothing below waits before `sendOwn` has recorded the action, so it cannot change in between.
+			const c = getCommitment(this.d.db, id);
+			if (c?.state !== "scheduled") continue;
 			const lateMs = now.getTime() - Date.parse(c.due_at);
 			if (c.recurrence !== "none") this.scheduleNext(c, now);
 			if (lateMs > this.d.maxLateMs) {

@@ -394,7 +394,8 @@ export class Outbox {
 
 	/**
 	 * The owner settles an `unknown` or failed action:
-	 * - delivered: they confirm it arrived (receipt level `owner_confirmed`);
+	 * - delivered: they confirm that the part in doubt arrived (receipt level `owner_confirmed`); parts
+	 *   that never went out are sent now, never marked delivered. Refused when no part is in doubt;
 	 * - resend: undelivered and unknown chunks are sent again, accepting a possible duplicate;
 	 * - dismiss: it is closed as `terminal_failure`.
 	 */
@@ -404,20 +405,29 @@ export class Outbox {
 		if (!["unknown", "failed", "terminal_failure"].includes(row.state)) {
 			throw new Error(`action ${actionId} is ${row.state}; only unknown or failed actions can be resolved`);
 		}
+		if (resolution === "delivered" && !this.inDoubt(actionId)) {
+			throw new Error(`action ${actionId} has no part in doubt: what was not sent cannot be confirmed`);
+		}
 		const at = this.iso();
 		this.d.db
 			.prepare("UPDATE actions SET resolution = ?, resolved_by = ?, resolved_at = ? WHERE id = ?")
 			.run(resolution, by, at, actionId);
 		if (resolution === "delivered") {
-			this.d.db.transaction(() => {
+			const unsent = this.d.db.transaction(() => {
 				this.d.db
 					.prepare(
 						`UPDATE receipts SET outcome = 'delivered', level = 'owner_confirmed', acknowledged_at = ?, error = NULL
-						 WHERE action_id = ? AND outcome <> 'delivered'`,
+						 WHERE action_id = ? AND outcome = 'unknown'`,
 					)
 					.run(at, actionId);
-				this.complete(row);
+				if (this.receipts(actionId).every((r) => r.outcome === "delivered")) {
+					this.complete(row);
+					return false;
+				}
+				this.d.db.prepare("UPDATE actions SET state = 'queued', next_attempt_at = NULL WHERE id = ?").run(actionId);
+				return true;
 			})();
+			if (unsent) await this.send(actionId);
 		} else if (resolution === "resend") {
 			this.d.db
 				.prepare(
@@ -431,6 +441,11 @@ export class Outbox {
 		}
 		this.d.log.info("outbox: action resolved", { actionId, resolution, by });
 		return this.get(actionId)!;
+	}
+
+	/** True when a part of the action may or may not have gone out: only that can be confirmed by the owner. */
+	inDoubt(actionId: string): boolean {
+		return this.receipts(actionId).some((r) => r.outcome === "unknown");
 	}
 
 	/** Best-effort typing indicator on the route's channel. */

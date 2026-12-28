@@ -58,7 +58,7 @@ export interface WebServerDeps {
 	sessions: WebSessions;
 	admission: AdmissionDeps;
 	models: ModelManager;
-	outbox: Pick<Outbox, "acknowledge" | "actionsInState" | "receipts" | "resolve" | "get">;
+	outbox: Pick<Outbox, "acknowledge" | "actionsInState" | "receipts" | "resolve" | "get" | "inDoubt">;
 	scheduler: { wake(): void };
 	/** Telegram's state as shown to the owner, e.g. "connected: receiving as @bot" or "disabled (no TELEGRAM_BOT_TOKEN)". */
 	telegramStatus: () => string;
@@ -320,6 +320,7 @@ export class WebServer {
 					next_attempt_at: a.next_attempt_at,
 					last_error: a.last_error,
 					preview: (a.content ?? "").slice(0, 300),
+					in_doubt: chunks.some((c) => c.outcome === "unknown"),
 					chunks: { total: chunks.length, delivered: chunks.filter((c) => c.outcome === "delivered").length },
 				};
 			});
@@ -336,6 +337,9 @@ export class WebServer {
 		if (!action) throw new HttpError(404, "no such action");
 		if (!["unknown", "failed", "terminal_failure"].includes(action.state) || action.resolution === "dismiss") {
 			throw new HttpError(409, `action is ${action.state}${action.resolution ? ` (${action.resolution})` : ""}`);
+		}
+		if (resolution === "delivered" && !this.d.outbox.inDoubt(body.action_id)) {
+			throw new HttpError(409, "no part of it is in doubt: use Send again or Dismiss");
 		}
 		const after = await this.d.outbox.resolve(body.action_id, resolution as Resolution, "owner_web");
 		json(res, 200, { state: after.state });

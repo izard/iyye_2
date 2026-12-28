@@ -222,7 +222,17 @@ async function refreshAttention() {
 			return b;
 		};
 		actions.append(
-			resolve("It arrived", "delivered", "Confirm the recipient got it"),
+			...(a.in_doubt
+				? [
+						resolve(
+							"It arrived",
+							"delivered",
+							a.chunks.total > 1
+								? "Confirm the part in doubt arrived; parts not sent yet are sent now"
+								: "Confirm the recipient got it",
+						),
+					]
+				: []),
 			resolve("Send again", "resend", "Send the undelivered parts again (may duplicate)"),
 			resolve("Dismiss", "dismiss", "Close it as not delivered"),
 		);

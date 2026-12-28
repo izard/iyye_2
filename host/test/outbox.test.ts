@@ -344,6 +344,41 @@ describe("outbox delivery to Telegram", () => {
 			assert.equal(getEvent(db, a.event_id!)!.status, "answered");
 		});
 
+		test("'it arrived' confirms only the part in doubt; parts never sent are sent, not marked delivered", async () => {
+			const calls: number[] = [];
+			const adapter: ChannelAdapter = {
+				channel: "telegram",
+				maxChunkChars: 10,
+				sendChunk: async (_a, c) => {
+					calls.push(c.index);
+					if (c.index === 1) throw new Error("timed out");
+					return { ok: true, level: "provider_accepted" };
+				},
+			};
+			const { db, outbox, reply } = setup({ adapters: [adapter] });
+			const a = await reply(1020, "aaaaaaaaa bbbbbbbbb ccccccccc ddddddddd");
+			assert.equal(a.state, "unknown");
+			assert.deepEqual(calls, [0, 1]);
+			const r = await outbox.resolve(a.id, "delivered", "owner_web");
+			assert.equal(r.state, "delivered");
+			assert.deepEqual(calls, [0, 1, 2, 3], "the part in doubt is not sent twice, the rest goes out");
+			assert.deepEqual(
+				outbox.receipts(a.id).map((x) => x.level),
+				["provider_accepted", "owner_confirmed", "provider_accepted", "provider_accepted"],
+			);
+			assert.equal(getEvent(db, a.event_id!)!.status, "answered");
+		});
+
+		test("'it arrived' is refused when nothing is in doubt: a rejected message was not delivered", async () => {
+			const { outbox, reply } = setup();
+			fake.script(1021, "400");
+			const a = await reply(1021, "rejected");
+			assert.equal(a.state, "terminal_failure");
+			await assert.rejects(outbox.resolve(a.id, "delivered", "owner_web"), /no part in doubt/);
+			assert.equal(outbox.get(a.id)!.state, "terminal_failure");
+			assert.equal(outbox.get(a.id)!.resolution, null);
+		});
+
 		test("'send again' resends the undelivered part (the owner accepts a possible duplicate)", async () => {
 			const { outbox, reply } = setup();
 			fake.script(1015, "500");

@@ -417,12 +417,33 @@ export function forgetRecords(db: Db, t: ForgetTarget, by: string, at: string): 
 		).run(JSON.stringify({ channel: "email", to: FORGOTTEN, subject: FORGOTTEN }), ...t.scopes);
 		const accounts = [t.person.id, ...accountsOf(db, t.person.id).map((a) => a.id)];
 		const am = accounts.map(() => "?").join(", ");
-		db.prepare(
-			`UPDATE email_inbox SET subject = ?, from_name = NULL, from_address = ?, message_id = NULL
-			 WHERE contact_id IN (${am}) OR from_address IN (
-				SELECT external_id FROM channel_bindings WHERE channel = 'email' AND contact_id IN (${am})
-				UNION SELECT address FROM contact_emails WHERE contact_id IN (${am}))`,
-		).run(FORGOTTEN, FORGOTTEN, ...accounts, ...accounts, ...accounts);
+		const mailRows = db
+			.prepare(
+				`SELECT id, event_id FROM email_inbox
+				 WHERE contact_id IN (${am}) OR from_address IN (
+					SELECT external_id FROM channel_bindings WHERE channel = 'email' AND contact_id IN (${am})
+					UNION SELECT address FROM contact_emails WHERE contact_id IN (${am}))`,
+			)
+			.all(...accounts, ...accounts, ...accounts) as { id: string; event_id: string | null }[];
+		for (const m of mailRows) {
+			db.prepare(
+				"UPDATE email_inbox SET subject = ?, from_name = NULL, from_address = ?, message_id = NULL WHERE id = ?",
+			).run(FORGOTTEN, FORGOTTEN, m.id);
+			// A mail dropped before admission has no scope: its event is found only through its inbox row.
+			db.prepare(
+				`UPDATE events SET payload_json = json_set(payload_json, '$.subject', ?, '$.from', json('null'))
+				 WHERE id = ? AND status = 'dropped'`,
+			).run(FORGOTTEN, m.event_id);
+			// The owner's notice that a mail claiming their address was not verified quotes the address.
+			const notice = `notice:email-unverified:${m.id}`;
+			db.prepare(
+				"UPDATE web_feed SET text = ? WHERE action_id IN (SELECT id FROM actions WHERE idempotency_key = ?)",
+			).run(FORGOTTEN, notice);
+			db.prepare("UPDATE actions SET content = ? WHERE idempotency_key = ? AND content IS NOT NULL").run(
+				FORGOTTEN,
+				notice,
+			);
+		}
 		db.prepare(`DELETE FROM contact_emails WHERE contact_id IN (${am})`).run(...accounts);
 		// Reminders and plans made by mail (plan 0.016) keep the mail's thread as their route: the address,
 		// the subject and the thread ids go from them and from the reminders' actions.

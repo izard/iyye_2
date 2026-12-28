@@ -10,10 +10,17 @@
  * `host.lock` holds the holder's pid, as it always has; `host.lock.who` says
  * what the holder is, so a refusal can name it. A lock whose process is gone
  * is stale and is taken over.
+ *
+ * Looking at the lock and taking it is one step: it happens inside an exclusive
+ * SQLite transaction on `host.lock.guard` (an empty file that stays), because
+ * a lock file alone can be seen before its pid is written, and two processes
+ * can both find it stale. The system drops that transaction's lock when a
+ * process dies, so the guard itself can never be left behind held.
  */
 
 import { readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
+import Database from "better-sqlite3";
 import { pidAlive } from "./supervised.ts";
 
 export const HOST = "the Iyye host";
@@ -21,6 +28,7 @@ export const HOST = "the Iyye host";
 export type LockResult = { ok: true } | { ok: false; pid: number; who: string };
 
 const lockPath = (stateDir: string) => join(stateDir, "host.lock");
+const guardPath = (stateDir: string) => join(stateDir, "host.lock.guard");
 const whoPath = (stateDir: string) => join(stateDir, "host.lock.who");
 
 function holder(stateDir: string): { pid: number; who: string } | null {
@@ -43,18 +51,19 @@ function holder(stateDir: string): { pid: number; who: string } | null {
 
 /** Take the lock for this process, or say who holds it. */
 export function acquireHostLock(stateDir: string, who: string = HOST): LockResult {
-	const mine = () => {
-		writeFileSync(whoPath(stateDir), `${who}\n`);
-		return { ok: true } as const;
-	};
+	const guard = new Database(guardPath(stateDir), { timeout: 10_000 });
 	try {
-		writeFileSync(lockPath(stateDir), String(process.pid), { flag: "wx" });
-		return mine();
-	} catch {
-		const h = holder(stateDir);
-		if (h && h.pid !== process.pid) return { ok: false, pid: h.pid, who: h.who };
-		writeFileSync(lockPath(stateDir), String(process.pid));
-		return mine();
+		return guard
+			.transaction((): LockResult => {
+				const h = holder(stateDir);
+				if (h && h.pid !== process.pid) return { ok: false, pid: h.pid, who: h.who };
+				writeFileSync(whoPath(stateDir), `${who}\n`);
+				writeFileSync(lockPath(stateDir), String(process.pid));
+				return { ok: true };
+			})
+			.exclusive();
+	} finally {
+		guard.close();
 	}
 }
 

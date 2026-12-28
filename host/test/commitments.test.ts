@@ -32,6 +32,8 @@ import { forgetBusy, forgetRecords, forgetTarget } from "../src/memory/forget.ts
 import { Outbox } from "../src/outbox/outbox.ts";
 import {
 	type Commitment,
+	cancelSeries,
+	getCommitment,
 	insertCommitment,
 	recentReminderNote,
 	remindersChip,
@@ -647,6 +649,71 @@ test("#6: a crash after the provider accepted, before the receipt: the reminder 
 	} finally {
 		db.close();
 		await fake.stop();
+	}
+});
+
+test("a reminder cancelled or forgotten while an earlier one is being sent is not sent, and its series does not come back", async () => {
+	for (const how of ["cancel", "forget"] as const) {
+		const db = openDb(":memory:");
+		const sent: string[] = [];
+		let during: (() => void) | null = null;
+		const outbox = new Outbox({
+			db,
+			log: silentLogger,
+			adapters: [
+				{
+					channel: "telegram",
+					maxChunkChars: 4096,
+					sendChunk: async (_a, c) => {
+						sent.push(c.text);
+						during?.();
+						during = null;
+						return { ok: true, level: "provider_accepted" };
+					},
+				},
+			],
+		});
+		["Ann", "Julia"].forEach((name, i) => {
+			const id = name.toLowerCase();
+			db.prepare("INSERT INTO contacts (id, display_name, kind, created_at) VALUES (?, ?, 'contact', 't')").run(
+				id,
+				name,
+			);
+			insertCommitment(db, {
+				id: `rem-${id}`,
+				scope: `contact:${id}`,
+				recipient_contact_id: id,
+				route_json: JSON.stringify({ channel: "telegram", chatId: 9100 + i }),
+				text: `for ${name}`,
+				due_at: new Date(Date.now() - (2 - i) * 60_000).toISOString(),
+				timezone: "Europe/Berlin",
+				recurrence: "daily",
+				series_id: `rem-${id}`,
+				created_by: "test",
+				created_event_id: null,
+				created_at: "t",
+			});
+		});
+		during = () => {
+			if (how === "cancel") {
+				cancelSeries(db, getCommitment(db, "rem-julia")!, new Date().toISOString(), "owner_web");
+				return;
+			}
+			const t = forgetTarget(db, getContact(db, "julia")!);
+			assert.ok(typeof t !== "string");
+			forgetRecords(db, t, "owner_web", new Date().toISOString());
+		};
+		await new CommitmentClock({ db, outbox, mode: () => "awake", log: silentLogger }).tick();
+		assert.deepEqual(sent, ["⏰ for Ann"], how);
+		const states = (series: string) =>
+			(
+				db.prepare("SELECT state FROM commitments WHERE series_id = ? ORDER BY due_at").all(series) as {
+					state: string;
+				}[]
+			).map((r) => r.state);
+		assert.deepEqual(states("rem-julia"), ["cancelled"], how);
+		assert.deepEqual(states("rem-ann"), ["fulfilled", "scheduled"], how);
+		db.close();
 	}
 });
 

@@ -564,6 +564,40 @@ describe("answering a mail (plan 0.015)", () => {
 			assert.ok(!dump.includes(w), `${w} in ${dump}`);
 	});
 
+	test("/forget covers mail dropped before admission: its event and the owner's unverified-mail notice", async () => {
+		const { db, outbox } = rig(() => "");
+		const deps: AdmissionDeps = { db, now: () => new Date(), newId: () => crypto.randomUUID() };
+		const drop = async (uid: number, from: string) => {
+			const mail = await readMail(raw({ from, name: "J Smith", subject: "My diagnosis", results: null }), AUTHSERV);
+			const r = admitEmail(
+				deps,
+				{ ownAddress: OWN, untrustedDailyMax: 5, senderDailyMax: 5, trustedSenderDailyMax: 5 },
+				{ mail, mailbox: "INBOX", uidvalidity: 77, uid },
+			);
+			assert.equal(r.outcome, "dropped");
+			return r;
+		};
+		const hers = await drop(1, "julia@corp.example");
+		const other = await drop(2, "someone@else.example");
+		await outbox.notifyOwner({
+			key: `email-unverified:${hers.inboxId}`,
+			content: `A mail claiming to be from ${hers.spoofed} was not verified`,
+		});
+		const t = forgetTarget(db, getContact(db, "julia")!);
+		assert.ok(typeof t !== "string");
+		forgetRecords(db, t, "owner_web", new Date().toISOString());
+		const payload = (id: string) => getEvent(db, id)!.payload_json;
+		assert.deepEqual(JSON.parse(payload(hers.eventId)), { from: null, subject: "[forgotten]" });
+		assert.match(payload(other.eventId), /someone@else\.example.*My diagnosis/, "other people's mail stays");
+		const dump = JSON.stringify([
+			db.prepare("SELECT * FROM events").all(),
+			db.prepare("SELECT * FROM actions").all(),
+			db.prepare("SELECT * FROM web_feed").all(),
+			db.prepare("SELECT * FROM email_inbox").all(),
+		]);
+		assert.ok(!dump.includes("julia@corp.example"), dump);
+	});
+
 	test("a stranger's mail: Iyye may decide not to answer; nothing is sent, nothing remembered, nothing failed", async () => {
 		const { db, scheduler, admit, inbox, prompts } = rig(() => NO_REPLY);
 		const sent = smtp.received.length;
