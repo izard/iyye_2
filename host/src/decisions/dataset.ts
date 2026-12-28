@@ -31,6 +31,12 @@
  *   been looked at `testLooks` times, or as soon as the days after it hold
  *   enough labels for a fresh one; only then do its days join the training
  *   period, and the fresh set starts strictly after it.
+ * - **Anchors (N4, owner decision 10; `decision_anchors`):** a few
+ *   owner-labelled examples per question, kept out of training for good, so
+ *   that every later model can be asked the same decisions. Chosen by a hash,
+ *   only from training, and only while their questions keep enough labels to
+ *   train on. The other splits are chosen first, with the anchors counted, so
+ *   an anchor never moves a test or a validation day.
  * - **Frozen:** `freezeDataset` writes the manifest and its hash in one
  *   transaction (`decision_datasets`); nothing changes it afterwards. The
  *   JSONL a run trains on is written from it (`writeDataset`) and deleted after
@@ -77,6 +83,17 @@ export interface DatasetPolicy {
 	validationFraction: number;
 	/** How often a test set may be looked at before it is retired (IYYE2_TEST_LOOKS). */
 	testLooks: number;
+	/** The anchor set's limits (absent in datasets frozen before 2026-12-28). */
+	anchors?: AnchorPolicy;
+}
+
+export interface AnchorPolicy {
+	/** At most this many anchors of each class for one question (IYYE2_ANCHORS_PER_CLASS; 0: none are added). */
+	perClass: number;
+	/** At most this many anchors in all. */
+	total: number;
+	/** A question keeps at least this many labels of each class in training (IYYE2_TRAIN_MIN_PER_CLASS). */
+	keepPerClass: number;
 }
 
 export function datasetPolicy(over: Partial<DatasetPolicy> = {}): DatasetPolicy {
@@ -89,11 +106,24 @@ export function datasetPolicy(over: Partial<DatasetPolicy> = {}): DatasetPolicy 
 		testMinLabels: 30,
 		validationFraction: 0.15,
 		testLooks: 5,
+		anchors: { perClass: 5, total: 40, keepPerClass: 20 },
 		...over,
 	};
 }
 
-export type Split = "train" | "validation" | "test" | "held";
+/** The policy the host's settings make: the same for a session, a check and `/decisions dataset`. */
+export function configuredPolicy(s: {
+	testLooks: number;
+	minPerClass: number;
+	anchorsPerClass: number;
+}): DatasetPolicy {
+	return datasetPolicy({
+		testLooks: s.testLooks,
+		anchors: { perClass: s.anchorsPerClass, total: 40, keepPerClass: s.minPerClass },
+	});
+}
+
+export type Split = "train" | "validation" | "test" | "held" | "anchor";
 
 export type Exclusion =
 	| "scope"
@@ -103,6 +133,7 @@ export type Exclusion =
 	| "clipped"
 	| "conflicting_labels"
 	| "owner_skipped"
+	| "same_text_as_anchor"
 	| "weak_outside_training";
 
 export interface ManifestLabel {
@@ -155,6 +186,8 @@ export interface DatasetManifest {
 	unlabelled: number;
 	/** Why this cut cannot be frozen, if it cannot. */
 	problem: string | null;
+	/** The anchors (rows with split `anchor`): which set this is, and how many this cut adds. Absent before 2026-12-28. */
+	anchors?: { revision: string; added: string[] };
 }
 
 interface DecisionRow {
@@ -216,7 +249,7 @@ export function manifestHash(manifest: DatasetManifest): string {
 }
 
 /** The message a state is about, as one key: the same words in another role or on another day give the same key. */
-function textKey(stateJson: string): string {
+export function textKey(stateJson: string): string {
 	const s = JSON.parse(stateJson) as unknown;
 	const text =
 		typeof s === "string"
@@ -373,6 +406,66 @@ export function chooseValidationDays(counts: ReadonlyMap<string, number>, fracti
 	return out;
 }
 
+/** Which set of anchors it is: any anchor added, gone or relabelled gives another revision. */
+export function anchorRevision(rows: readonly ManifestRow[]): string {
+	const set = rows
+		.filter((r) => r.split === "anchor")
+		.map((r) => ({
+			role: r.role,
+			state: r.state_hash,
+			labels: Object.fromEntries(Object.entries(r.questions).map(([q, l]) => [q, l.label])),
+		}))
+		.sort((a, b) => `${a.role}|${a.state}`.localeCompare(`${b.role}|${b.state}`));
+	return createHash("sha256").update(canonical(set)).digest("hex").slice(0, 12);
+}
+
+interface AnchorCandidate {
+	key: string;
+	text: string;
+	/** Owner labels only. */
+	labels: { question: string; label: boolean }[];
+}
+
+/**
+ * Which training examples become anchors (pure). `train`: the owner-labelled training examples; `have`: the
+ * labels already on anchors, per `role question|class`. In the order of a hash of the example, never by what it
+ * says or how a model answered. Taking one also takes every other example with the same words out of training,
+ * so all of their labels must leave each of their questions with `keepPerClass` of that class.
+ */
+export function chooseAnchors(
+	train: readonly AnchorCandidate[],
+	have: ReadonlyMap<string, number>,
+	anchorsNow: number,
+	policy: AnchorPolicy,
+): string[] {
+	const cls = (l: { question: string; label: boolean }) => `${l.question}|${l.label}`;
+	const left = new Map<string, number>();
+	for (const e of train) for (const l of e.labels) left.set(cls(l), (left.get(cls(l)) ?? 0) + 1);
+	const taken = new Map(have);
+	const byText = new Map<string, AnchorCandidate[]>();
+	for (const e of train) byText.set(e.text, [...(byText.get(e.text) ?? []), e]);
+	const order = train
+		.map((e) => ({ e, h: createHash("sha256").update(`iyye-anchor|${e.key}`).digest("hex") }))
+		.sort((a, b) => a.h.localeCompare(b.h));
+	const out: string[] = [];
+	const gone = new Set<string>();
+	for (const { e } of order) {
+		if (anchorsNow + out.length >= policy.total) break;
+		if (e.labels.length === 0 || gone.has(e.text)) continue;
+		if (e.labels.some((l) => (taken.get(cls(l)) ?? 0) >= policy.perClass)) continue;
+		const lost = new Map<string, number>();
+		for (const x of byText.get(e.text)!) for (const l of x.labels) lost.set(cls(l), (lost.get(cls(l)) ?? 0) + 1);
+		if ([...lost].some(([k, n]) => left.get(k)! - n < policy.keepPerClass)) continue;
+		// Both classes must be there to keep: a question with no "no" at all has nothing to compare.
+		if (e.labels.some((l) => (left.get(cls({ ...l, label: !l.label })) ?? 0) < policy.keepPerClass)) continue;
+		for (const [k, n] of lost) left.set(k, left.get(k)! - n);
+		for (const l of e.labels) taken.set(cls(l), (taken.get(cls(l)) ?? 0) + 1);
+		gone.add(e.text);
+		out.push(e.key);
+	}
+	return out;
+}
+
 /**
  * Cut a dataset from the records as they are now, without writing anything (so it works on a database opened
  * read-only). `testSetId` names the test set a freeze would create.
@@ -507,17 +600,65 @@ export function planDataset(db: Db, opts: { policy: DatasetPolicy; now: Date; te
 	const trainDays = new Map([...perDay].filter(([d]) => range !== null && d < range.from_day));
 	const validation = chooseValidationDays(trainDays, policy.validationFraction);
 
+	const byDay = (ex: Example): Split => {
+		const day = dayOf(ex);
+		if (range === null || day < range.from_day) return validation.has(day) ? "validation" : "train";
+		return day <= range.to_day ? "test" : "held";
+	};
+
+	// 6. The anchors: the ones there are, wherever their day now falls in the training period, and the ones this
+	// cut adds from training. Every other example with an anchor's words leaves the dataset.
+	const keyFor = (r: { role: string; state_hash: string }) => `${r.role}|${r.state_hash}`;
+	const stay = new Set(
+		hasTable(db, "decision_anchors")
+			? (
+					db.prepare("SELECT role, state_hash FROM decision_anchors").all() as {
+						role: string;
+						state_hash: string;
+					}[]
+				).map(keyFor)
+			: [],
+	);
+	const anchorTexts = new Set(usable.filter((r) => stay.has(keyFor(r))).map((r) => keyOf.get(r.id)!));
+	const owners = (ex: Example) =>
+		Object.entries(ex.questions)
+			.filter(([, l]) => l.strength === "owner")
+			.map(([q, l]) => ({ question: `${ex.row.role} ${q}`, label: l.label }));
+	const added: string[] = [];
+	if (policy.anchors && range !== null) {
+		const have = new Map<string, number>();
+		const now = kept.filter((ex) => stay.has(keyFor(ex.row)) && ["train", "validation"].includes(byDay(ex)));
+		for (const ex of now)
+			for (const l of owners(ex))
+				have.set(`${l.question}|${l.label}`, (have.get(`${l.question}|${l.label}`) ?? 0) + 1);
+		const train = kept.filter((ex) => byDay(ex) === "train" && !anchorTexts.has(keyOf.get(ex.row.id)!));
+		const chosen = new Set(
+			chooseAnchors(
+				train.map((ex) => ({ key: keyFor(ex.row), text: keyOf.get(ex.row.id)!, labels: owners(ex) })),
+				have,
+				now.length,
+				policy.anchors,
+			),
+		);
+		for (const ex of train)
+			if (chosen.has(keyFor(ex.row))) {
+				stay.add(keyFor(ex.row));
+				anchorTexts.add(keyOf.get(ex.row.id)!);
+				added.push(ex.row.id);
+			}
+	}
+
 	const manifestRows: ManifestRow[] = [];
 	for (const ex of kept) {
 		const day = dayOf(ex);
-		const split: Split =
-			range === null || day < range.from_day
-				? validation.has(day)
-					? "validation"
-					: "train"
-				: day <= range.to_day
-					? "test"
-					: "held";
+		let split = byDay(ex);
+		if (split === "train" || split === "validation") {
+			if (stay.has(keyFor(ex.row))) split = "anchor";
+			else if (anchorTexts.has(keyOf.get(ex.row.id)!)) {
+				exclude(ex.row.id, "same_text_as_anchor");
+				continue;
+			}
+		}
 		const questions: Record<string, ManifestLabel> = {};
 		for (const [q, l] of Object.entries(ex.questions)) {
 			// A weak label trains, and nothing else: never validation, never test, never a day held for a test.
@@ -563,7 +704,33 @@ export function planDataset(db: Db, opts: { policy: DatasetPolicy; now: Date; te
 		excluded_counts: excludedCounts,
 		unlabelled,
 		problem: choice.problem,
+		...(policy.anchors ? { anchors: { revision: anchorRevision(manifestRows), added: added.sort() } } : {}),
 	};
+}
+
+/**
+ * After a `/forget`: anchors of a forgotten scope go with their decisions; the owner's decisions that name the
+ * person stay (they are left out of every dataset), so their anchors are removed here. Call it inside the
+ * deletion's transaction, after the tombstone.
+ */
+export function forgetAnchors(db: Db): number {
+	const names = forgottenNames(db);
+	const rows = db
+		.prepare(
+			"SELECT a.role, a.state_hash, d.scope, d.state_json, d.created_at FROM decision_anchors a JOIN decisions d ON d.id = a.decision_id",
+		)
+		.all() as { role: string; state_hash: string; scope: string | null; state_json: string; created_at: string }[];
+	let n = 0;
+	for (const r of rows)
+		if (
+			r.scope === null ||
+			isForgotten(db, r.scope, r.created_at) ||
+			(names.length > 0 && mentionsAny(r.state_json, names))
+		)
+			n += db
+				.prepare("DELETE FROM decision_anchors WHERE role = ? AND state_hash = ?")
+				.run(r.role, r.state_hash).changes;
+	return n;
 }
 
 export type FreezeResult =
@@ -605,6 +772,11 @@ export function freezeDataset(
 				`INSERT INTO decision_datasets (id, created_at, created_by, test_set_id, policy_json, manifest_json, manifest_hash)
 				 VALUES (?, ?, ?, ?, ?, ?, ?)`,
 			).run(id, at, opts.by, t.id, canonical(manifest.policy), canonical(manifest), hash);
+			const byId = new Map(manifest.rows.map((r) => [r.id, r]));
+			for (const a of manifest.anchors?.added ?? [])
+				db.prepare(
+					"INSERT INTO decision_anchors (role, state_hash, decision_id, dataset_id, added_at) VALUES (?, ?, ?, ?, ?)",
+				).run(byId.get(a)!.role, byId.get(a)!.state_hash, a, id, at);
 			return { ok: true, id, hash, manifest };
 		})
 		.immediate();
@@ -723,6 +895,8 @@ export function writeDataset(
 		test?: { by: string; purpose: string };
 		/** Which questions the training file holds (a session trains only the questions with enough labels). */
 		train?: (role: string, question: string) => boolean;
+		/** The files to write besides the test set's; training and validation when not given. */
+		splits?: ("train" | "validation" | "anchor")[];
 		now?: Date;
 	} = {},
 ): { files: Partial<Record<Split, string>>; counts: Partial<Record<Split, number>> } {
@@ -734,7 +908,7 @@ export function writeDataset(
 		throw new DatasetRefused(
 			`dataset ${id.slice(0, 8)} holds ${stale.length} row(s) that were since removed or may no longer be used: cut a new one`,
 		);
-	const splits: Split[] = ["train", "validation"];
+	const splits: Split[] = [...(opts.splits ?? ["train" as const, "validation" as const])];
 	if (opts.test) {
 		const t = manifest.test_set!;
 		const set = db.prepare("SELECT retired_at FROM decision_test_sets WHERE id = ?").get(t.id) as
@@ -754,7 +928,7 @@ export function writeDataset(
 	}
 	const records = datasetRecords(db, manifest, splits);
 	const keep = opts.train;
-	if (keep)
+	if (keep && records.has("train"))
 		records.set(
 			"train",
 			records
@@ -784,7 +958,7 @@ export function writeDataset(
 
 /** Remove a run's JSONL (and the directory when nothing else is in it): the content stays only in SQLite. */
 export function deleteDatasetFiles(dir: string): void {
-	for (const s of ["train", "validation", "test"]) rmSync(join(dir, `${s}.jsonl`), { force: true });
+	for (const s of ["train", "validation", "test", "anchor"]) rmSync(join(dir, `${s}.jsonl`), { force: true });
 	if (existsSync(dir) && readdirSync(dir).length === 0) rmdirSync(dir);
 }
 
@@ -802,7 +976,7 @@ export function labelCounts(
 			else c.no++;
 			m.set(k, c);
 		}
-	const order: Split[] = ["train", "validation", "test", "held"];
+	const order: Split[] = ["train", "validation", "test", "held", "anchor"];
 	return [...m.values()].sort(
 		(a, b) =>
 			a.role.localeCompare(b.role) ||
@@ -819,6 +993,7 @@ const REASONS: Record<Exclusion, string> = {
 	clipped: "the message was cut at the host's limit",
 	conflicting_labels: "labelled both ways for the same state",
 	owner_skipped: "you could not tell (skipped)",
+	same_text_as_anchor: "the same words as an anchor",
 	weak_outside_training: "a weak label on a validation, test or held day",
 };
 
@@ -861,6 +1036,15 @@ export function describeDataset(manifest: DatasetManifest, hash?: string): strin
 			`  ${k}: ${cell("train")} | ${cell("validation")} | ${cell("test")}${held ? ` | held ${held.yes} · ${held.no}` : ""}`,
 		);
 	}
+	if (manifest.anchors)
+		lines.push(
+			n("anchor")
+				? `anchors (never trained on, asked of every candidate): ${n("anchor")}, set ${manifest.anchors.revision}${manifest.anchors.added.length ? `, ${manifest.anchors.added.length} of them ${hash ? "added now" : "would be added"}` : ""}: ${counts
+						.filter((c) => c.split === "anchor")
+						.map((c) => `${c.role} ${c.question} ${c.yes} · ${c.no}`)
+						.join(", ")}`
+				: "anchors: none yet (a question must keep enough labels of each class to train on first)",
+		);
 	const via = new Map<string, number>();
 	for (const r of rows.filter((x) => x.split === "test"))
 		for (const l of Object.values(r.questions)) via.set(l.via ?? "weak", (via.get(l.via ?? "weak") ?? 0) + 1);

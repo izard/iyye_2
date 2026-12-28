@@ -36,7 +36,7 @@ export interface CommandContext {
 	/** The /memory report (plan 0.002). */
 	memoryReport?: (() => string) | null;
 	/**
-	 * /decisions [<role> | queue [role] [n] | label <id> [question] yes|no|skip | dataset | learning]: the decision service and its
+	 * /decisions [<role> | queue [role] [n] | label <id> [question] yes|no|skip | dataset | learning | candidate [id] | review <id> accept|reject | compare <id> <id>]: the decision service and its
 	 * shadow roles (plans 0.003, 0.004 T4). `args` are the words after the command.
 	 */
 	decisionsReport?: ((args?: string[], issuer?: string) => string) | null;
@@ -133,6 +133,7 @@ const HELP = [
 	"/decisions <role> — a role's recent answers; /decisions queue [role] [n] — today's decisions for you to label; /decisions label <id> [question] yes|no|skip — your answer to one of them",
 	"/decisions dataset — what a training dataset cut now would hold: your labels per role and class, the splits, the sealed test set, what is left out (counts only; nothing is frozen)",
 	"/decisions learning — the offline training sessions (they run only while Iyye is stopped) and the candidates they registered",
+	"/decisions candidate [id] — how a trained candidate was judged, and the answers it changed; /decisions review <id> accept|reject — your answer when one is held; /decisions compare <id> <id> — what the second was trained on that the first was not",
 	"/focus — what Iyye is doing now and why, and its background work",
 	"/energy — adenosine: the energy level, what it allows, and where it went today",
 	"/domains — what Iyye looks at on its own; /domain enable|disable <name>",

@@ -29,6 +29,7 @@
  */
 
 import { existsSync, rmSync } from "node:fs";
+import { forgetAnchors } from "../decisions/dataset.ts";
 import { forgetReplyReviews } from "../decisions/reply-review.ts";
 import { forgetBeliefs, forgetEvidenceOf } from "../facts/beliefs.ts";
 import { factDocId, queueDocDeletions, queueFactDocDeletions } from "../facts/night.ts";
@@ -232,6 +233,8 @@ export function forgetRecords(db: Db, t: ForgetTarget, by: string, at: string): 
 		db.prepare(`DELETE FROM stm_fts WHERE scope IN (${marks})`).run(...t.scopes);
 		db.prepare(`DELETE FROM stm_episodes WHERE scope IN (${marks})`).run(...t.scopes);
 		db.prepare(`DELETE FROM decisions WHERE scope IN (${marks})`).run(...t.scopes);
+		// The owner's own decisions that name them stop being anchors (plan 0.017 N4).
+		forgetAnchors(db);
 		// Their reminders (plan 0.006): none is sent any more, and their words go.
 		db.prepare(
 			`UPDATE commitments SET state = CASE WHEN state = 'scheduled' THEN 'cancelled' ELSE state END,

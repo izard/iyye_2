@@ -89,6 +89,8 @@ def main() -> int:
         "fla": importlib.util.find_spec("fla") is not None,
         "kernels": predictor.environment,
         "temperature": predictor.temperature,
+        # The calibration the checkpoint carries, whatever this run scored at: with --raw the host applies it itself.
+        "checkpoint_temperature": predictor.checkpoint.meta.temperature,
         "load_s": round(load_s, 2),
         "peak_cuda_bytes": torch.cuda.max_memory_allocated(),
         "predictions": rows,

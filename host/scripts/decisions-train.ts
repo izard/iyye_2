@@ -13,7 +13,10 @@
  *   the router, Kev or Hindsight still listen on their ports.
  * - It trains one candidate from the released Kev pin on the owner's labels,
  *   fits a temperature on the validation split, and registers the candidate.
- *   Nothing is evaluated, served or activated.
+ *   Then it judges it (`src/decisions/evaluation.ts`): against the released
+ *   model (or the active bundle) on the regression suite, the anchors and,
+ *   when nothing there rejects it, the sealed test set. Nothing is served or
+ *   activated.
  * - Ctrl-C or SIGTERM stops it in about a second; nothing is registered, and
  *   the stopped run is discarded.
  * - It writes the training and validation examples under
@@ -24,21 +27,25 @@
  * session would do now, freezes no dataset and trains nothing. It still needs
  * Iyye stopped, since it takes the lock and opens the database.
  *
- * Exit status: 0 a candidate was registered, or the session was skipped for a
+ * `--evaluate <id>` trains nothing: it judges a candidate that is registered
+ * and has no verdict yet (its evaluation was stopped, or there was none).
+ *
+ * Exit status: 0 a candidate was registered and judged, or the session was skipped for a
  * recorded reason; 3 refused (Iyye or one of its services is running);
  * 143 stopped; 1 failed.
  */
 
-import { existsSync } from "node:fs";
+import { existsSync, readdirSync } from "node:fs";
 import { connect } from "node:net";
 import { join, resolve } from "node:path";
 import { parseArgs } from "node:util";
 import { loadConfig } from "../src/config.ts";
-import { runTrainingSession } from "../src/decisions/training.ts";
+import { MIN_FIT_LABELS } from "../src/decisions/temperature.ts";
+import { runEvaluationSession, runTrainingSession, type SessionDeps } from "../src/decisions/training.ts";
 import { systemMemoryProbe } from "../src/models/memory.ts";
 import { openDb } from "../src/state/db.ts";
 
-const { values } = parseArgs({ options: { check: { type: "boolean", default: false } } });
+const { values } = parseArgs({ options: { check: { type: "boolean", default: false }, evaluate: { type: "string" } } });
 const config = loadConfig();
 const root = resolve(import.meta.dirname, "..", "..");
 const worker = join(root, "decision-worker");
@@ -75,11 +82,13 @@ const listening = (port: number) =>
 		s.once("error", () => end(false));
 	});
 
-const result = await runTrainingSession({
+const deps: SessionDeps = {
 	stateDir: config.stateDir,
 	settings: {
 		...config.decisions.training,
+		minFitLabels: MIN_FIT_LABELS,
 		testLooks: config.decisions.testLooks,
+		anchorsPerClass: config.decisions.anchorsPerClass,
 		parent: config.decisions.model,
 	},
 	openDb: () => openDb(join(config.stateDir, "iyye.db")),
@@ -92,10 +101,14 @@ const result = await runTrainingSession({
 	availableGb: () => systemMemoryProbe(),
 	trainCommand: [trainPython, join(worker, "train_candidate.py")],
 	predictCommand: [servePython, join(worker, "predict.py")],
+	regressionFiles: readdirSync(join(worker, "fixtures"))
+		.filter((f) => /^regression-.*\.jsonl$/.test(f))
+		.map((f) => join(worker, "fixtures", f)),
 	suiteDir: existsSync(join(suite, "manifest.json")) ? suite : null,
 	env: { IYYE2_STATE_DIR: config.stateDir },
 	signal: stop.signal,
 	checkOnly: values.check,
 	say: (line) => console.log(line),
-});
+};
+const result = values.evaluate ? await runEvaluationSession(deps, values.evaluate) : await runTrainingSession(deps);
 process.exit(result.exitCode);

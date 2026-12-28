@@ -32,8 +32,9 @@ import { moodAt, moodReport, recordMood } from "./character/mood.ts";
 import { controlsDigest } from "./character/policy.ts";
 import { bindTurnProfile, liveControlsDigest } from "./character/profile.ts";
 import { ConfigError, loadConfig, PROJECT_ROOT } from "./config.ts";
+import { candidateReport, compareReport, reviewCandidate } from "./decisions/candidates.ts";
 import { DecisionClient } from "./decisions/client.ts";
-import { datasetPolicy, describeDataset, planDataset } from "./decisions/dataset.ts";
+import { configuredPolicy, describeDataset, planDataset } from "./decisions/dataset.ts";
 import { FactRelation } from "./decisions/fact-relation.ts";
 import { InitiativeShadow } from "./decisions/initiative.ts";
 import { forgottenNames, labelDecision, QUEUE_ROLES, queueReport } from "./decisions/labels.ts";
@@ -43,6 +44,7 @@ import { ReplyDepthShadow } from "./decisions/reply-depth.ts";
 import { ReplyReviewShadow } from "./decisions/reply-review.ts";
 import { decisionsReport, roleReport } from "./decisions/report.ts";
 import { DecisionService } from "./decisions/service.ts";
+import { MIN_FIT_LABELS } from "./decisions/temperature.ts";
 import { ThinkingNeedShadow } from "./decisions/thinking-need.ts";
 import { ToolkitSelectionShadow, ToolkitSelector } from "./decisions/toolkit-selection.ts";
 import { learningReport } from "./decisions/training.ts";
@@ -1432,11 +1434,27 @@ async function main(): Promise<number> {
 			}
 			// Plan 0.017 N3: the offline training sessions and what the registry holds (records only).
 			if (args[0] === "learning")
-				return learningReport(db, { ...config.decisions.training, testLooks: config.decisions.testLooks });
+				return learningReport(db, {
+					...config.decisions.training,
+					minFitLabels: MIN_FIT_LABELS,
+					testLooks: config.decisions.testLooks,
+					anchorsPerClass: config.decisions.anchorsPerClass,
+				});
+			// Plan 0.017 N4: a candidate's evaluation, the owner's answer to a held one, two models' training compared.
+			if (args[0] === "candidate") return candidateReport(db, args[1]);
+			if (args[0] === "review") return reviewCandidate(db, args.slice(1), issuer, new Date().toISOString());
+			if (args[0] === "compare") return compareReport(db, args.slice(1));
 			// Plan 0.017 N2: what a dataset cut now would hold, in counts. Nothing is frozen and no test row is read out.
 			if (args[0] === "dataset")
 				return describeDataset(
-					planDataset(db, { policy: datasetPolicy({ testLooks: config.decisions.testLooks }), now: new Date() }),
+					planDataset(db, {
+						policy: configuredPolicy({
+							testLooks: config.decisions.testLooks,
+							minPerClass: config.decisions.training.minPerClass,
+							anchorsPerClass: config.decisions.anchorsPerClass,
+						}),
+						now: new Date(),
+					}),
 				);
 			if (args[0]) return roleReport(db, args[0]);
 			return decisionsReport(

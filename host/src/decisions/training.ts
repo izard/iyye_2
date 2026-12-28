@@ -40,20 +40,24 @@
  *    was stopped before that leaves the registry exactly as it was, and the
  *    candidate directory is deleted.
  *
- * The exported files are deleted whatever happens. Nothing here evaluates,
- * serves or activates a candidate (N4, N5).
+ * 10. **Evaluation** (N4, `evaluation.ts`): the registered candidate is judged
+ *     against what answers today. A failure or a stop there leaves it
+ *     registered and undecided; `runEvaluationSession` judges it later.
+ *
+ * The exported files are deleted whatever happens. Nothing here serves or
+ * activates a candidate (N5).
  */
 
-import { spawn } from "node:child_process";
 import { createHash } from "node:crypto";
 import { existsSync, lstatSync, readdirSync, readFileSync, rmSync } from "node:fs";
-import { dirname, join, resolve } from "node:path";
+import { join, resolve } from "node:path";
 import { localStamp } from "../local-time.ts";
 import { acquireHostLock, releaseHostLock } from "../process/host-lock.ts";
 import type { Db } from "../state/db.ts";
+import { evaluationOf, verdictText } from "./candidates.ts";
 import {
+	configuredPolicy,
 	type DatasetManifest,
-	datasetPolicy,
 	deleteDatasetFiles,
 	describeDataset,
 	freezeDataset,
@@ -61,7 +65,20 @@ import {
 	planDataset,
 	writeDataset,
 } from "./dataset.ts";
+import { datasetFor, type EvaluationResult, evaluateCandidate } from "./evaluation.ts";
 import { fitTemperature, MIN_FIT_LABELS, marginOf, type RawAnswer, type TemperatureFit } from "./temperature.ts";
+import {
+	CANDIDATE_ID,
+	candidatesDir,
+	Failed,
+	lastLine,
+	ownDirectory,
+	type Prediction,
+	run,
+	Stopped,
+	sessionsDir,
+	tail,
+} from "./worker.ts";
 
 export const TRAINING_HOLDER = "a decision training session";
 
@@ -69,13 +86,16 @@ export interface TrainingSettings {
 	policy: "off" | "on";
 	minNewLabels: number;
 	minPerClass: number;
+	/** The fewest validation labels a temperature is fitted on (MIN_FIT_LABELS): with fewer, no candidate can pass. */
+	minFitLabels: number;
 	maxMinutes: number;
 	minFreeGb: number;
 	epochs: number;
 	replayPerExample: number;
 	maxState: number;
-	/** IYYE2_TEST_LOOKS (the dataset's policy). */
+	/** IYYE2_TEST_LOOKS and IYYE2_ANCHORS_PER_CLASS (the dataset's policy). */
 	testLooks: number;
+	anchorsPerClass: number;
 	/** The released pin every candidate starts from (IYYE2_DECISIONS_MODEL). */
 	parent: string;
 }
@@ -92,6 +112,8 @@ export interface SessionDeps {
 	/** The trainer and the scorer, as commands the arguments are appended to (tests: fakes). */
 	trainCommand: string[];
 	predictCommand: string[];
+	/** Iyye's own regression suite (`decision-worker/fixtures/regression-*.jsonl`). */
+	regressionFiles: string[];
 	/** Kev's provisioned suite to draw replay records from; null when it is not there. */
 	suiteDir: string | null;
 	/** The environment of both commands (they replace it with their own; they need IYYE2_STATE_DIR). */
@@ -112,19 +134,17 @@ export interface SessionResult {
 	reason: string | null;
 	sessionId: string | null;
 	artifactId: string | null;
-	/** 0: a candidate, or a recorded "no"; 3: refused (a host or its services are running); 143: stopped; 1: failed. */
+	/** What the evaluation came to; null when there was none, or it did not finish. */
+	evaluation: EvaluationResult | null;
+	/** 0: a candidate and its verdict, or a recorded "no"; 3: refused (a host or its services are running); 143: stopped; 1: failed. */
 	exitCode: number;
 }
 
 /** The trainer's batch and accumulation: one optimizer step sees this many records. */
 const BATCH = 2;
 const ACCUM = 4;
-const CANDIDATE_ID = /^\d{8}T\d{6}Z-[0-9a-f]{6}$/;
 /** A failed run's log is kept this long for the owner to read. */
 const FAILED_LOG_DAYS = 14;
-
-export const candidatesDir = (stateDir: string) => join(stateDir, "decisions", "training", "candidates");
-const sessionsDir = (stateDir: string) => join(stateDir, "decisions", "training", "sessions");
 
 export interface Trainable {
 	role: string;
@@ -174,7 +194,7 @@ export type Eligibility = { ok: true; questions: Trainable[]; fresh: number } | 
 export function eligibility(
 	db: Db,
 	plan: DatasetManifest,
-	s: Pick<TrainingSettings, "minNewLabels" | "minPerClass">,
+	s: Pick<TrainingSettings, "minNewLabels" | "minPerClass" | "minFitLabels">,
 ): Eligibility {
 	if (plan.problem) return { ok: false, reason: plan.problem };
 	const last = (db.prepare("SELECT max(created_at) AS at FROM decision_artifacts").get() as { at: string | null }).at;
@@ -192,22 +212,22 @@ export function eligibility(
 				`no question has ${s.minPerClass} labels of each class in training` +
 				(closest ? ` (closest: ${closest.role} ${closest.question}, ${closest.yes} yes · ${closest.no} no)` : ""),
 		};
+	// A candidate without a reliable temperature is always rejected (N4). Training one would only seal a new test
+	// set, hold the days after it, and start the count of new labels again.
+	const wanted = new Set(questions.map((q) => `${q.role} ${q.question}`));
+	const fit = labelCounts(plan)
+		.filter((c) => c.split === "validation" && wanted.has(`${c.role} ${c.question}`))
+		.reduce((n, c) => n + c.yes + c.no, 0);
+	if (fit < s.minFitLabels)
+		return {
+			ok: false,
+			reason: `${named(questions)} could be trained on, but only ${fit} of its labels fall on validation days; a temperature needs ${s.minFitLabels}, and no candidate passes without one`,
+		};
 	return { ok: true, questions, fresh };
 }
 
 const named = (questions: readonly Trainable[]) =>
 	questions.map((q) => `${q.role} ${q.question} (${q.yes} yes · ${q.no} no)`).join(", ");
-
-/** A real directory directly inside `parent`: never a link, never a path that leaves it. */
-function ownDirectory(parent: string, name: string): string | null {
-	const path = join(parent, name);
-	if (dirname(resolve(path)) !== resolve(parent)) return null;
-	try {
-		return lstatSync(path).isDirectory() ? path : null;
-	} catch {
-		return null;
-	}
-}
 
 /** Partial runs in the candidates directory: a trainer writes there until it finishes, and nothing reads them. */
 function removePartialRuns(stateDir: string): number {
@@ -229,6 +249,7 @@ export interface Leftovers {
 	failedLogs: number;
 	exports: number;
 	sessions: number;
+	evaluations: number;
 }
 
 /**
@@ -237,7 +258,7 @@ export interface Leftovers {
  * exported files (they hold what people said), and session rows that never ended.
  */
 export function cleanLeftovers(db: Db, stateDir: string, now: Date): Leftovers {
-	const out: Leftovers = { candidates: 0, partial: 0, failedLogs: 0, exports: 0, sessions: 0 };
+	const out: Leftovers = { candidates: 0, partial: 0, failedLogs: 0, exports: 0, sessions: 0, evaluations: 0 };
 	const cdir = candidatesDir(stateDir);
 	const known = new Set((db.prepare("SELECT id FROM decision_artifacts").all() as { id: string }[]).map((r) => r.id));
 	for (const name of existsSync(cdir) ? readdirSync(cdir) : []) {
@@ -268,56 +289,13 @@ export function cleanLeftovers(db: Db, stateDir: string, now: Date): Leftovers {
 			"UPDATE decision_training_sessions SET ended_at = ?, outcome = 'failed', reason = 'the session did not finish (killed, or the machine went down)' WHERE ended_at IS NULL",
 		)
 		.run(now.toISOString()).changes;
+	out.evaluations = db
+		.prepare(
+			"UPDATE decision_evaluations SET ended_at = ?, error = 'the evaluation did not finish (killed, or the machine went down)' WHERE ended_at IS NULL",
+		)
+		.run(now.toISOString()).changes;
 	return out;
 }
-
-interface Ran {
-	code: number | null;
-	stdout: string;
-	stderr: string;
-	stopped: boolean;
-}
-
-/** Run a command to its end; a stop request sends it SIGTERM (the trainer then stops its own child at once). */
-function run(
-	cmd: readonly string[],
-	args: readonly string[],
-	env: Record<string, string>,
-	signal?: AbortSignal,
-): Promise<Ran> {
-	return new Promise((done, fail) => {
-		const child = spawn(cmd[0]!, [...cmd.slice(1), ...args], { env, stdio: ["ignore", "pipe", "pipe"] });
-		let stdout = "";
-		let stderr = "";
-		let stopped = false;
-		const stop = () => {
-			stopped = true;
-			child.kill("SIGTERM");
-		};
-		child.stdout.on("data", (d: Buffer) => {
-			stdout = (stdout + d.toString("utf8")).slice(-65_536);
-		});
-		child.stderr.on("data", (d: Buffer) => {
-			stderr = (stderr + d.toString("utf8")).slice(-4000);
-		});
-		child.once("error", (err) => {
-			signal?.removeEventListener("abort", stop);
-			fail(err);
-		});
-		child.once("close", (code) => {
-			signal?.removeEventListener("abort", stop);
-			done({ code, stdout, stderr, stopped });
-		});
-		if (signal?.aborted) stop();
-		else signal?.addEventListener("abort", stop, { once: true });
-	});
-}
-
-const lastLine = (text: string) => text.trim().split("\n").at(-1) ?? "";
-const tail = (text: string) => text.trim().split("\n").slice(-3).join(" | ").slice(-400);
-
-class Stopped extends Error {}
-class Failed extends Error {}
 
 /** The candidate the trainer says it wrote, checked: in its place, whole, trained from this pin on exactly this file. */
 function checkCandidate(
@@ -360,12 +338,6 @@ function droppedRecords(candidateDir: string): number | null {
 	}
 	const m = /^dropped (\d+) of \d+ records that exceed the training context/m.exec(log);
 	return m ? Number(m[1]) : 0;
-}
-
-interface Prediction {
-	id: string;
-	probabilities: Record<string, Record<string, number>>;
-	logits?: Record<string, Record<string, number>> | null;
 }
 
 /** Why a fit is not one to serve with, in words. */
@@ -426,7 +398,7 @@ export async function runTrainingSession(d: SessionDeps): Promise<SessionResult>
 	const s = d.settings;
 	const none = (outcome: SessionOutcome, reason: string, exitCode: number): SessionResult => {
 		say(`${outcome}: ${reason}`);
-		return { outcome, reason, sessionId: null, artifactId: null, exitCode };
+		return { outcome, reason, sessionId: null, artifactId: null, evaluation: null, exitCode };
 	};
 	if (s.policy !== "on") return none("off", "decision training is off (IYYE2_DECISION_TRAINING)", 0);
 
@@ -454,6 +426,7 @@ export async function runTrainingSession(d: SessionDeps): Promise<SessionResult>
 			reason,
 			sessionId,
 			artifactId: null,
+			evaluation: null,
 			exitCode: outcome === "skipped" ? 0 : outcome === "stopped" ? 143 : 1,
 		} satisfies SessionResult;
 	};
@@ -466,7 +439,7 @@ export async function runTrainingSession(d: SessionDeps): Promise<SessionResult>
 		const left = cleanLeftovers(db, d.stateDir, now());
 		if (Object.values(left).some((n) => n > 0))
 			say(
-				`cleaned up after an unfinished session: ${left.candidates} unregistered candidate(s), ${left.partial} partial run(s), ${left.exports} exported file set(s), ${left.sessions} session record(s) closed, ${left.failedLogs} old failure log(s)`,
+				`cleaned up after an unfinished session: ${left.candidates} unregistered candidate(s), ${left.partial} partial run(s), ${left.exports} exported file set(s), ${left.sessions + left.evaluations} unfinished record(s) closed, ${left.failedLogs} old failure log(s)`,
 			);
 		db.prepare("INSERT INTO decision_training_sessions (id, started_at) VALUES (?, ?)").run(
 			sessionId,
@@ -478,7 +451,7 @@ export async function runTrainingSession(d: SessionDeps): Promise<SessionResult>
 		};
 
 		// Eligibility, on a cut that writes nothing: a session that will not train freezes no dataset.
-		const policy = datasetPolicy({ testLooks: s.testLooks });
+		const policy = configuredPolicy(s);
 		const plan = planDataset(db, { policy, now: now() });
 		const may = eligibility(db, plan, s);
 		if (!may.ok) return end("skipped", may.reason);
@@ -644,9 +617,11 @@ export async function runTrainingSession(d: SessionDeps): Promise<SessionResult>
 		say(
 			`candidate ${candidate.id} registered: ${steps} step(s) in ${training.minutes} min; ` +
 				calibrationText(fit) +
-				". It is not evaluated, served or active.",
+				". Now its evaluation.",
 		);
-		return { outcome: "candidate", reason: null, sessionId, artifactId: candidate.id, exitCode: 0 };
+		deleteDatasetFiles(exportDir);
+		const judged = await judge(d, db, exportDir, candidate.id, frozen.id);
+		return { outcome: "candidate", sessionId, artifactId: candidate.id, ...judged };
 	} catch (err) {
 		if (!db || !recorded) throw err;
 		const reason = (err as Error).message;
@@ -659,6 +634,97 @@ export async function runTrainingSession(d: SessionDeps): Promise<SessionResult>
 			if (candidateDir) rmSync(candidateDir, { recursive: true, force: true });
 			// A trainer that was killed could not remove its own partial run; no other run exists while we hold the lock.
 			if (db) removePartialRuns(d.stateDir);
+		} finally {
+			db?.close();
+			releaseHostLock(d.stateDir);
+		}
+	}
+}
+
+/** The evaluation of a registered candidate, as a session's last part: a failure or a stop decides nothing. */
+async function judge(
+	d: SessionDeps,
+	db: Db,
+	workDir: string,
+	artifactId: string,
+	datasetId: string,
+): Promise<Pick<SessionResult, "evaluation" | "reason" | "exitCode">> {
+	const say = d.say ?? (() => {});
+	try {
+		const evaluation = await evaluateCandidate(
+			{
+				db,
+				stateDir: d.stateDir,
+				workDir,
+				predictCommand: d.predictCommand,
+				env: d.env,
+				suiteFiles: d.regressionFiles,
+				released: d.settings.parent,
+				signal: d.signal,
+				now: d.now ?? (() => new Date()),
+				newId: d.newId ?? (() => crypto.randomUUID()),
+				say,
+			},
+			artifactId,
+			datasetId,
+		);
+		return { evaluation, reason: null, exitCode: 0 };
+	} catch (err) {
+		const reason = `the evaluation did not finish: ${(err as Error).message}`;
+		say(`${reason}. The candidate stays registered; --evaluate ${artifactId} judges it later.`);
+		return { evaluation: null, reason, exitCode: err instanceof Stopped ? 143 : 1 };
+	}
+}
+
+/** Memory for one scorer: the model and its longest state (9.4 GB measured) with a wide margin. */
+const EVALUATION_FREE_GB = 20;
+
+/**
+ * Judge an already registered candidate (`decisions-train.ts --evaluate <id>`): one whose evaluation did not
+ * finish, or one from before there was any. The same lock and the same refusals as a training session.
+ */
+export async function runEvaluationSession(d: SessionDeps, ref: string): Promise<SessionResult> {
+	const now = d.now ?? (() => new Date());
+	const say = d.say ?? (() => {});
+	const none = (outcome: SessionOutcome, reason: string, exitCode: number): SessionResult => {
+		say(`${outcome}: ${reason}`);
+		return { outcome, reason, sessionId: null, artifactId: null, evaluation: null, exitCode };
+	};
+	if (d.settings.policy !== "on") return none("off", "decision training is off (IYYE2_DECISION_TRAINING)", 0);
+	const lock = acquireHostLock(d.stateDir, TRAINING_HOLDER);
+	if (!lock.ok) return none("refused", `${lock.who} (pid ${lock.pid}) is using ${d.stateDir}: stop Iyye first`, 3);
+	const workDir = join(sessionsDir(d.stateDir), (d.newId ?? (() => crypto.randomUUID()))());
+	let db: Db | null = null;
+	try {
+		for (const p of d.ports)
+			if (await d.listening(p.port))
+				return none("refused", `${p.name} is still listening on port ${p.port}: stop Iyye's services first`, 3);
+		db = d.openDb();
+		cleanLeftovers(db, d.stateDir, now());
+		const hits = (
+			db.prepare("SELECT id, state FROM decision_artifacts").all() as { id: string; state: string }[]
+		).filter((r) => r.id === ref || (ref.length >= 4 && (r.id.startsWith(ref) || r.id.endsWith(ref))));
+		if (hits.length !== 1)
+			return none("failed", hits.length ? `${ref} matches ${hits.length} candidates` : `no candidate ${ref}`, 1);
+		const [a] = hits;
+		if (a!.state !== "candidate")
+			return none("skipped", `${a!.id} is already ${a!.state}: ${verdictText(evaluationOf(db, a!.id))}`, 0);
+		const free = d.availableGb();
+		if (free < EVALUATION_FREE_GB)
+			return none("skipped", `${free.toFixed(1)} GB of memory available; ${EVALUATION_FREE_GB} GB are needed`, 0);
+		const ds = datasetFor(db);
+		if (!ds) return none("skipped", "no frozen dataset with a sealed test set", 0);
+		const judged = await judge(d, db, workDir, a!.id, ds);
+		return {
+			outcome: judged.evaluation ? "candidate" : judged.exitCode === 143 ? "stopped" : "failed",
+			sessionId: null,
+			artifactId: a!.id,
+			...judged,
+		};
+	} finally {
+		try {
+			deleteDatasetFiles(workDir);
+			rmSync(workDir, { recursive: true, force: true });
 		} finally {
 			db?.close();
 			releaseHostLock(d.stateDir);
@@ -679,14 +745,17 @@ interface SessionRow {
 /** `/decisions learning`: the last sessions and what the registry holds. Records only. */
 export function learningReport(
 	db: Db,
-	s: Pick<TrainingSettings, "policy" | "minNewLabels" | "minPerClass" | "testLooks">,
+	s: Pick<
+		TrainingSettings,
+		"policy" | "minNewLabels" | "minPerClass" | "minFitLabels" | "testLooks" | "anchorsPerClass"
+	>,
 	now: Date = new Date(),
 ): string {
 	const lines = [
 		`decision learning: ${s.policy === "on" ? "on" : "off (IYYE2_DECISION_TRAINING)"}; a session runs only while Iyye is stopped (host/scripts/decisions-train.ts)`,
 	];
 	// What a session would find now, from the records (it would also check the memory, with Iyye stopped).
-	const may = eligibility(db, planDataset(db, { policy: datasetPolicy({ testLooks: s.testLooks }), now }), s);
+	const may = eligibility(db, planDataset(db, { policy: configuredPolicy(s), now }), s);
 	lines.push(
 		may.ok
 			? `a session now would train on ${named(may.questions)}; ${may.fresh} owner label(s) since the last candidate`
@@ -707,17 +776,17 @@ export function learningReport(
 				calibration?: TemperatureFit | null;
 			};
 			lines.push(
-				`  ${when}Z candidate ${r.artifact_id}: trained on ${named(sum.trained ?? [])}; ${sum.steps} step(s), ${sum.minutes} min; ` +
-					calibrationText(sum.calibration ?? null),
+				`  ${when} candidate ${r.artifact_id}: trained on ${named(sum.trained ?? [])}; ${sum.steps} step(s), ${sum.minutes} min; ` +
+					`${calibrationText(sum.calibration ?? null)}; ${verdictText(evaluationOf(db, r.artifact_id!))}`,
 			);
-		} else lines.push(`  ${when}Z ${r.outcome ?? "running, or killed"}${r.reason ? `: ${r.reason}` : ""}`);
+		} else lines.push(`  ${when} ${r.outcome ?? "running, or killed"}${r.reason ? `: ${r.reason}` : ""}`);
 	}
 	const states = db
 		.prepare("SELECT state, count(*) AS n FROM decision_artifacts GROUP BY state ORDER BY state")
 		.all() as { state: string; n: number }[];
 	lines.push(
 		states.length
-			? `registry: ${states.map((x) => `${x.n} ${x.state}`).join(", ")}. A candidate is not evaluated, served or active: evaluation and activation are not built yet.`
+			? `registry: ${states.map((x) => `${x.n} ${x.state}`).join(", ")}. None is served or active: activation is not built yet. More: /decisions candidate [id]`
 			: "registry: empty",
 	);
 	return lines.join("\n");

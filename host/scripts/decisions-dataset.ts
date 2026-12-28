@@ -28,7 +28,7 @@ import { parseArgs } from "node:util";
 import Database from "better-sqlite3";
 import { loadConfig } from "../src/config.ts";
 import {
-	datasetPolicy,
+	configuredPolicy,
 	datasetRecords,
 	describeDataset,
 	planDataset,
@@ -55,7 +55,14 @@ const config = loadConfig();
 const path = positionals[0] ?? join(config.stateDir, "iyye.db");
 const db = new Database(path, { readonly: true, fileMustExist: true });
 const manifest = planDataset(db, {
-	policy: datasetPolicy({ testLooks: config.decisions.testLooks, weak: weak as WeakSource[] }),
+	policy: {
+		...configuredPolicy({
+			testLooks: config.decisions.testLooks,
+			minPerClass: config.decisions.training.minPerClass,
+			anchorsPerClass: config.decisions.anchorsPerClass,
+		}),
+		weak: weak as WeakSource[],
+	},
 	now: new Date(),
 });
 console.log(`database ${path} (read-only)`);

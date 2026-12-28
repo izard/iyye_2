@@ -224,6 +224,8 @@ export interface Config {
 		labelsDaily: number;
 		/** Plan 0.017 N2: how often a sealed test set may be looked at before it is retired (IYYE2_TEST_LOOKS). */
 		testLooks: number;
+		/** IYYE2_ANCHORS_PER_CLASS: decisions of each class a question keeps out of training for good (plan 0.017 N4); 0 adds none. */
+		anchorsPerClass: number;
 		/**
 		 * Plan 0.017 N3: the offline training session (`scripts/decisions-train.ts`, run while the host is stopped).
 		 * `policy` off (IYYE2_DECISION_TRAINING): the session does nothing.
@@ -520,6 +522,7 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
 			toolkitSelection: oneOf(env, "IYYE2_TOOLKIT_SELECTION", ["act", "shadow"], "act"),
 			labelsDaily: int(env, "IYYE2_LABELS_DAILY", 15, 0, 200),
 			testLooks: int(env, "IYYE2_TEST_LOOKS", 5, 1, 100),
+			anchorsPerClass: int(env, "IYYE2_ANCHORS_PER_CLASS", 5, 0, 20),
 			training: {
 				policy: oneOf(env, "IYYE2_DECISION_TRAINING", ["off", "on"] as const, "off"),
 				minNewLabels: int(env, "IYYE2_TRAIN_MIN_NEW_LABELS", 30, 0, 100_000),

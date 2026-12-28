@@ -18,6 +18,7 @@
  * Nothing in the note can be new: the model only rephrases.
  */
 
+import { learningDayLine } from "../decisions/candidates.ts";
 import type { NightOutcome } from "../memory/night.ts";
 import type { Db } from "../state/db.ts";
 import { emailDayLine } from "../state/email-inbox.ts";
@@ -179,6 +180,9 @@ export function buildDigest(db: Db, w: DayWindow): string {
 			`Emails Iyye sent: ${parts.join("; ")} (asked by ${[...askers].map(([a, k]) => `${a} ${k}`).join(", ")}).`,
 		);
 	}
+	// Decision learning (plan 0.017 N4): counts and the verdict; the sessions themselves run while Iyye is stopped.
+	const learning = learningDayLine(db, w.from, w.to);
+	if (learning) lines.push(learning);
 	const low = db
 		.prepare("SELECT min(level_after) AS low FROM energy_ledger WHERE at >= ? AND at < ? AND amount < 0")
 		.get(w.from, w.to) as { low: number | null };

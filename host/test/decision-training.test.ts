@@ -24,7 +24,6 @@ import { fileURLToPath } from "node:url";
 import { datasetPolicy, planDataset } from "../src/decisions/dataset.ts";
 import { fitTemperature, marginOf, meanNll } from "../src/decisions/temperature.ts";
 import {
-	candidatesDir,
 	learningReport,
 	runTrainingSession,
 	type SessionDeps,
@@ -33,12 +32,14 @@ import {
 	trainable,
 	trainingSteps,
 } from "../src/decisions/training.ts";
+import { candidatesDir } from "../src/decisions/worker.ts";
 import { localDay } from "../src/local-time.ts";
 import { acquireHostLock, HOST, releaseHostLock } from "../src/process/host-lock.ts";
 import { type Db, openDb } from "../src/state/db.ts";
 
 const FAKE_TRAINER = fileURLToPath(new URL("./fixtures/fake-trainer.mjs", import.meta.url));
 const FAKE_PREDICT = fileURLToPath(new URL("./fixtures/fake-predict.mjs", import.meta.url));
+const SUITE = fileURLToPath(new URL("../../decision-worker/fixtures/regression-roles.jsonl", import.meta.url));
 const PARENT = "jaredpalmer/kev-4b@6cfce5c2fa4b4bd64026336ab649c5ca78857d52";
 const at = (day: number, hour = 12) => new Date(2026, 10, day, hour);
 
@@ -129,12 +130,14 @@ function rig(days = 12, yes = 4, no = 4): Rig {
 				policy: "on",
 				minNewLabels: 30,
 				minPerClass: 20,
+				minFitLabels: 0,
 				maxMinutes: 30,
 				minFreeGb: 64,
 				epochs: 3,
 				replayPerExample: 2,
 				maxState: 0,
 				testLooks: 5,
+				anchorsPerClass: 0,
 				parent: PARENT,
 				...settings,
 			},
@@ -145,6 +148,7 @@ function rig(days = 12, yes = 4, no = 4): Rig {
 			trainCommand: [process.execPath, FAKE_TRAINER],
 			predictCommand: [process.execPath, FAKE_PREDICT],
 			suiteDir: suite,
+			regressionFiles: [SUITE],
 			env: { FAKE_LOG: log, ...env },
 			now: () => at(12, 20),
 			say: (l) => lines.push(l),
@@ -223,6 +227,11 @@ test("a session that would not help is recorded as skipped, with the reason, and
 			{ minPerClass: 25 },
 			/no question has 25 labels of each class in training \(closest: memory_salience worth_remembering, 24 yes · 24 no\)/,
 		],
+		[
+			{},
+			{ minFitLabels: 30 },
+			/memory_salience worth_remembering \(24 yes · 24 no\) could be trained on, but only 16 of its labels fall on validation days; a temperature needs 30/,
+		],
 		[{ suiteDir: null }, {}, /Kev's replay suite is not provisioned/],
 		[{ availableGb: () => 41.26 }, {}, /41\.3 GB of memory available; 64 GB are needed/],
 		[
@@ -244,6 +253,7 @@ test("a session that would not help is recorded as skipped, with the reason, and
 	);
 	assert.equal(count(db, "decision_datasets"), 0);
 	assert.equal(count(db, "decision_test_sets"), 0, "no test set is sealed for a session that does not train");
+	assert.equal(count(db, "decision_anchors"), 0);
 	assert.equal(count(db, "decision_artifacts"), 0);
 	db.close();
 	assert.deepEqual(r.calls(), [], "the trainer never ran");
@@ -260,7 +270,7 @@ test("a session: the dataset frozen, only the questions with enough labels train
 	assert.equal(a!.id, res.artifactId);
 	assert.deepEqual(
 		[a!.state, a!.parent, a!.session_id, s!.outcome, s!.artifact_id, s!.dataset_id],
-		["candidate", PARENT, res.sessionId, "candidate", a!.id, a!.dataset_id],
+		["evaluated", PARENT, res.sessionId, "candidate", a!.id, a!.dataset_id],
 	);
 	const ds = db
 		.prepare("SELECT manifest_hash, manifest_json FROM decision_datasets WHERE id = ?")
@@ -334,9 +344,16 @@ test("a session: the dataset frozen, only the questions with enough labels train
 	assert.deepEqual(exportsLeft(r), []);
 	assert.ok(unlocked(r));
 	assert.match(
-		r.lines.at(-1)!,
-		/^candidate \S+ registered: 54 step\(s\) in [\d.]+ min; no temperature registered: the fit, 4\.00 on 16 validation label\(s\) of the trained question\(s\) \(mean NLL [\d.]+ → [\d.]+\), cannot be relied on \(only 16 validation label\(s\), 30 are needed and it sits at the edge of the range tried\)\. It is not evaluated, served or active\.$/,
+		r.lines.at(-2)!,
+		/^candidate \S+ registered: 54 step\(s\) in [\d.]+ min; no temperature registered: the fit, 4\.00 on 16 validation label\(s\) of the trained question\(s\) \(mean NLL [\d.]+ → [\d.]+\), cannot be relied on \(only 16 validation label\(s\), 30 are needed and it sits at the edge of the range tried\)\. Now its evaluation\.$/,
 	);
+
+	// Without a temperature to serve it at it is rejected, before the sealed test set is touched (N4).
+	assert.match(
+		r.lines.at(-1)!,
+		/^candidate \S+ rejected: not calibrated: 16 validation label\(s\) of what it was trained on, 30 are needed/,
+	);
+	assert.equal(res.evaluation!.verdict, "rejected");
 
 	const report = learningReport(db, r.deps().settings, at(12, 21));
 	assert.match(report, /^decision learning: on; a session runs only while Iyye is stopped/);
@@ -347,7 +364,7 @@ test("a session: the dataset frozen, only the questions with enough labels train
 			`candidate ${a!.id}: trained on memory_salience worth_remembering \\(24 yes · 24 no\\); 54 step\\(s\\), [\\d.]+ min; no temperature registered: the fit, 4\\.00 on 16 validation label\\(s\\) of the trained question\\(s\\)`,
 		),
 	);
-	assert.match(report, /registry: 1 candidate\. A candidate is not evaluated, served or active/);
+	assert.match(report, /registry: 1 evaluated\. None is served or active/);
 	db.close();
 
 	// The next session needs new labels: the same ones do not train a second candidate.
@@ -356,7 +373,7 @@ test("a session: the dataset frozen, only the questions with enough labels train
 		[again.outcome, again.reason],
 		["skipped", "0 owner label(s) since the last candidate; 30 are needed"],
 	);
-	assert.equal(r.calls().length, 2);
+	assert.equal(r.calls().length, 4, "one training, one calibration, two models asked by the evaluation");
 });
 
 test("with enough validation labels of the trained question and a fit inside the range, the temperature is registered", async () => {
@@ -379,7 +396,7 @@ test("with enough validation labels of the trained question and a fit inside the
 	assert.deepEqual([fit.at_bound, fit.reliable], [false, true]);
 	assert.equal(a!.temperature, fit.temperature);
 	assert.match(
-		r.lines.at(-1)!,
+		r.lines.at(-2)!,
 		new RegExp(
 			`; temperature 1\\.8\\d on ${fit.n} validation label\\(s\\) of the trained question\\(s\\) \\(mean NLL`,
 		),
@@ -563,7 +580,7 @@ test("what a killed session left behind is cleaned by the next one: unregistered
 	assert.equal(res.outcome, "candidate");
 	assert.match(
 		r.lines[0]!,
-		/cleaned up after an unfinished session: 1 unregistered candidate\(s\), 1 partial run\(s\), 1 exported file set\(s\), 1 session record\(s\) closed, 1 old failure log\(s\)/,
+		/cleaned up after an unfinished session: 1 unregistered candidate\(s\), 1 partial run\(s\), 1 exported file set\(s\), 1 unfinished record\(s\) closed, 1 old failure log\(s\)/,
 	);
 	assert.deepEqual(
 		candidateDirs(r).sort(),
@@ -652,7 +669,7 @@ test("steps follow the mix and stay within the trainer's bounds; a question trai
 	assert.equal(trainingSteps(5000, 20000, 3), 2000);
 	const r = rig();
 	const db = r.db();
-	const plan = planDataset(db, { policy: datasetPolicy(), now: at(12, 20) });
+	const plan = planDataset(db, { policy: datasetPolicy({ anchors: undefined }), now: at(12, 20) });
 	db.close();
 	assert.deepEqual(trainable(plan, 20).questions, [
 		{ role: "memory_salience", question: "worth_remembering", yes: 24, no: 24 },
