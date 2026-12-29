@@ -92,16 +92,32 @@ export function addressesOf(db: Db, contactIds: readonly string[]): string[] {
  * Whose address it was at a time, for a mail that names nobody (dropped before admission): the person the
  * owner had stored it for, else the account an earlier mail had created; when nobody held it then, the next
  * one to, else the last one who did. Null: nobody ever.
+ *
+ * A stretch from before migration 054 has no start. One person at a time has an address stored, and a mail
+ * creates an account only for an address nobody has stored: so it began after every stretch that ended, and
+ * every account that was created, before its own end.
  */
 export function emailHolderAt(db: Db, address: string, at: string): string | null {
-	const claims = db
+	const rows = db
 		.prepare(
 			`SELECT contact_id AS id, set_at AS since, NULL AS until, 1 AS stored FROM contact_emails WHERE lower(address) = @a
-			 UNION ALL SELECT contact_id, coalesce(held_from, ''), replaced_at, 1 FROM contact_email_history WHERE address = @a
-			 UNION ALL SELECT contact_id, created_at, NULL, 0 FROM channel_bindings WHERE channel = 'email' AND lower(external_id) = @a
-			 ORDER BY since`,
+			 UNION ALL SELECT contact_id, held_from, replaced_at, 1 FROM contact_email_history WHERE address = @a
+			 UNION ALL SELECT contact_id, created_at, NULL, 0 FROM channel_bindings WHERE channel = 'email' AND lower(external_id) = @a`,
 		)
-		.all({ a: address.toLowerCase() }) as { id: string; since: string; until: string | null; stored: number }[];
+		.all({ a: address.toLowerCase() }) as {
+		id: string;
+		since: string | null;
+		until: string | null;
+		stored: number;
+	}[];
+	const startOf = (until: string) =>
+		rows
+			.map((r) => (r.stored ? r.until : r.since) ?? "")
+			.filter((t) => t < until)
+			.reduce((a, b) => (a > b ? a : b), "");
+	const claims = rows
+		.map((r) => ({ ...r, since: r.since ?? startOf(r.until ?? "") }))
+		.sort((a, b) => (a.since < b.since ? -1 : a.since > b.since ? 1 : a.stored - b.stored));
 	const then = claims.filter((c) => c.since <= at && (c.until === null || at <= c.until));
 	const last = [...claims].sort((a, b) => ((a.until ?? "") < (b.until ?? "") ? -1 : 1)).at(-1);
 	return (then.findLast((c) => c.stored) ?? then.at(-1) ?? claims.find((c) => c.since > at) ?? last)?.id ?? null;

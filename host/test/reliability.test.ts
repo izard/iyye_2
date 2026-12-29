@@ -30,7 +30,7 @@ import { runShutdown } from "../src/process/shutdown.ts";
 import { getCommitment, insertCommitment } from "../src/state/commitments.ts";
 import { getContact } from "../src/state/contacts.ts";
 import { type Db, migrate, openDb } from "../src/state/db.ts";
-import { clearEmail, setEmail } from "../src/state/emails.ts";
+import { clearEmail, emailHolderAt, setEmail } from "../src/state/emails.ts";
 import { getEvent } from "../src/state/events.ts";
 import { getJob, markJobRunning } from "../src/state/jobs.ts";
 import { searchConversationTool } from "../src/tools/history.ts";
@@ -186,6 +186,34 @@ describe("/forget", () => {
 					gone === "julia" ? ["[forgotten]", "shared@corp.example"] : ["shared@corp.example", "[forgotten]"];
 				assert.deepEqual(left, [a, b, a, b], `${gone} forgotten, authenticated: ${authenticated}`);
 			}
+	});
+
+	test("stretches from before migration 054 have no start: each begins where the one before it ended", () => {
+		const T = (month: number) => `2026-0${month}-01T00:00:00.000Z`;
+		const address = "shared@corp.example";
+		for (const order of [
+			["julia", "ann"],
+			["ann", "julia"],
+		]) {
+			const db = openDb(":memory:");
+			// An account a mail created in February; Julia's until April, then Ann's until June.
+			mail(db, address, { authenticated: true });
+			const account = db.prepare("SELECT contact_id FROM email_inbox").pluck().get() as string;
+			db.prepare("UPDATE channel_bindings SET created_at = ?").run(T(2));
+			const until: Record<string, string> = { julia: T(4), ann: T(6) };
+			for (const id of order) {
+				contact(db, id, id);
+				db.prepare("INSERT INTO contact_email_history VALUES (?, ?, NULL, ?)").run(id, address, until[id]);
+			}
+			const holders = [1, 3, 5, 7].map((m) => emailHolderAt(db, address, T(m)));
+			assert.deepEqual(holders, [account, "julia", "ann", account], order.join());
+			const dropped = mail(db, address);
+			db.prepare("UPDATE email_inbox SET received_at = ? WHERE event_id = ?").run(T(3), dropped.eventId);
+			forget(db, "ann");
+			assert.match(getEvent(db, dropped.eventId)!.payload_json, /shared@corp/, "Julia's mail stays");
+			forget(db, "julia");
+			assert.doesNotMatch(getEvent(db, dropped.eventId)!.payload_json, /shared@corp/);
+		}
 	});
 
 	test("an account created by a mail, whose address the owner then stored as their own", () => {
@@ -349,6 +377,44 @@ describe("outbox", () => {
 			await outbox.dispatchDue();
 			const state = db.prepare("SELECT state FROM actions WHERE job_id = ?").pluck().get(e.jobId);
 			assert.deepEqual([state, getJob(db, e.jobId)!.status, sent], [action, job, sends], `${table}: ${when}`);
+		}
+	});
+
+	test("the owner's decision and its effect are saved together: a dismissed message is never sent", async () => {
+		for (const resolution of ["dismiss", "resend", "delivered"] as const) {
+			const db = openDb(":memory:");
+			let now = Date.now();
+			let up = false;
+			let sent = 0;
+			const outbox = outboxOf(
+				db,
+				() => {
+					if (up) {
+						sent++;
+						return { ok: true, level: "provider_accepted" };
+					}
+					if (resolution === "delivered") throw new Error("cut off");
+					return { ok: false, level: "none", retryable: true, error: "429" };
+				},
+				{ now: () => new Date(now) },
+			);
+			const a = await outbox.sendOwn({ key: "k", route: { channel: "telegram", chatId: 7 }, content: "hi" });
+			const before = [outbox.get(a.id), outbox.receipts(a.id)];
+			db.exec(
+				"CREATE TEMP TRIGGER full BEFORE UPDATE OF state ON actions BEGIN SELECT RAISE(ABORT, 'disk full'); END",
+			);
+			await assert.rejects(outbox.resolve(a.id, resolution, "owner_web"), /disk full/);
+			assert.deepEqual([outbox.get(a.id), outbox.receipts(a.id)], before, resolution);
+			db.exec("DROP TRIGGER full");
+			if (resolution !== "dismiss") continue;
+			// What the old code left: marked dismissed, still waiting for a retry.
+			db.prepare("UPDATE actions SET resolution = 'dismiss', resolved_by = 'owner_web' WHERE id = ?").run(a.id);
+			up = true;
+			now += 3_600_000;
+			await outbox.dispatchDue();
+			assert.equal(outbox.get(a.id)!.state, "terminal_failure");
+			assert.equal(outbox.get(a.id)!.last_error, "dismissed by owner_web");
+			assert.equal(sent, 0);
 		}
 	});
 

@@ -339,6 +339,7 @@ export class Outbox {
 	/**
 	 * Actions left `sending` with no attempt at work: a database error broke one off, perhaps after the message
 	 * went out. Settled from their receipts as after a restart: never sent again when a part is in doubt.
+	 * And actions marked dismissed but never closed (a failure between the two, possible before 2026-12-29).
 	 */
 	private settleBroken(): void {
 		for (const { id } of this.actionsInState("sending")) {
@@ -353,6 +354,16 @@ export class Outbox {
 				});
 			}
 		}
+		for (const row of this.actionsInState("queued", "failed", "unknown").filter(dismissed)) {
+			try {
+				this.terminal(row, `dismissed by ${row.resolved_by}`);
+			} catch (err) {
+				this.d.log.error("outbox: a dismissed action is not closed yet", {
+					actionId: row.id,
+					error: errorText(err),
+				});
+			}
+		}
 	}
 
 	/** Settle what a database error broke off, send what is queued, and retry each `failed` action that is due. */
@@ -362,13 +373,18 @@ export class Outbox {
 		try {
 			this.settleBroken();
 			// Iyye's own messages queued while asleep, and anything broken off before it was sent.
-			for (const { id } of this.actionsInState("queued")) {
+			for (const row of this.actionsInState("queued")) {
+				if (dismissed(row)) continue;
+				const { id } = row;
 				await this.send(id).catch((err) =>
 					this.d.log.error("outbox: a queued action was not sent", { actionId: id, error: errorText(err) }),
 				);
 			}
 			const due = this.d.db
-				.prepare("SELECT id FROM actions WHERE state = 'failed' AND next_attempt_at <= ? ORDER BY next_attempt_at")
+				.prepare(
+					`SELECT id FROM actions WHERE state = 'failed' AND next_attempt_at <= ? AND resolution IS NOT 'dismiss'
+					 ORDER BY next_attempt_at`,
+				)
 				.all(this.iso()) as { id: string }[];
 			for (const { id } of due) {
 				if (
@@ -431,6 +447,7 @@ export class Outbox {
 	 *   it is not the `seen` one (part and attempt): a repeated confirmation must not cover the next part;
 	 * - resend: undelivered and unknown chunks are sent again, accepting a possible duplicate;
 	 * - dismiss: it is closed as `terminal_failure`.
+	 * The decision and what it changes are one transaction; anything is sent only after it.
 	 */
 	async resolve(actionId: string, resolution: Resolution, by: string, seen?: Doubt): Promise<ActionRow> {
 		const row = this.get(actionId);
@@ -446,11 +463,13 @@ export class Outbox {
 			throw new Error(`action ${actionId} has changed since: look at it again`);
 		}
 		const at = this.iso();
-		this.d.db
-			.prepare("UPDATE actions SET resolution = ?, resolved_by = ?, resolved_at = ? WHERE id = ?")
-			.run(resolution, by, at, actionId);
+		const decide = () =>
+			this.d.db
+				.prepare("UPDATE actions SET resolution = ?, resolved_by = ?, resolved_at = ? WHERE id = ?")
+				.run(resolution, by, at, actionId);
 		if (resolution === "delivered") {
 			const unsent = this.d.db.transaction(() => {
+				decide();
 				this.d.db
 					.prepare(
 						`UPDATE receipts SET outcome = 'delivered', level = 'owner_confirmed', acknowledged_at = ?, error = NULL
@@ -466,15 +485,18 @@ export class Outbox {
 			})();
 			if (unsent) await this.send(actionId);
 		} else if (resolution === "resend") {
-			this.d.db
-				.prepare(
-					"UPDATE receipts SET outcome = 'pending', error = NULL WHERE action_id = ? AND outcome <> 'delivered'",
-				)
-				.run(actionId);
-			this.d.db.prepare("UPDATE actions SET state = 'queued', next_attempt_at = NULL WHERE id = ?").run(actionId);
+			this.d.db.transaction(() => {
+				decide();
+				this.d.db
+					.prepare(
+						"UPDATE receipts SET outcome = 'pending', error = NULL WHERE action_id = ? AND outcome <> 'delivered'",
+					)
+					.run(actionId);
+				this.d.db.prepare("UPDATE actions SET state = 'queued', next_attempt_at = NULL WHERE id = ?").run(actionId);
+			})();
 			await this.send(actionId);
 		} else {
-			this.terminal(row, `dismissed by ${by}`);
+			this.terminal(row, `dismissed by ${by}`, decide);
 		}
 		this.d.log.info("outbox: action resolved", { actionId, resolution, by });
 		return this.get(actionId)!;
@@ -646,9 +668,11 @@ export class Outbox {
 		this.terminal(row, result.error ?? "failed");
 	}
 
-	private terminal(row: ActionRow, error: string): void {
+	/** Close an action for good. `decide` records the owner's decision in the same transaction. */
+	private terminal(row: ActionRow, error: string, decide?: () => void): void {
 		const at = this.iso();
 		this.d.db.transaction(() => {
+			decide?.();
 			this.d.db
 				.prepare(
 					"UPDATE actions SET state = 'terminal_failure', last_error = ?, next_attempt_at = NULL WHERE id = ?",
@@ -751,6 +775,8 @@ export class Outbox {
 		return this.d.now().toISOString();
 	}
 }
+
+const dismissed = (row: ActionRow) => row.resolution === "dismiss";
 
 export function toOutbound(row: ActionRow): OutboundAction {
 	return {
