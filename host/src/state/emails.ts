@@ -96,6 +96,10 @@ export function addressesOf(db: Db, contactIds: readonly string[]): string[] {
  * A stretch from before migration 054 has no start. One person at a time has an address stored, and a mail
  * creates an account only for an address nobody has stored: so it began after every stretch that ended, and
  * every account that was created, before its own end.
+ *
+ * Known limit: before 054 only a person's last stretch was kept, so "A, then B, then A again" reads as "B,
+ * then A", and mail from A's first time counts as B's. The records of the two are the same; nothing here can
+ * tell them apart. Stretches that ended since 054 have both dates.
  */
 export function emailHolderAt(db: Db, address: string, at: string): string | null {
 	const rows = db

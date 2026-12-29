@@ -20,6 +20,7 @@ import { TelegramSender } from "../src/channels/telegram/sender.ts";
 import { admitEmail, admitTelegramUpdate } from "../src/kernel/admission.ts";
 import { CommitmentClock } from "../src/kernel/commitments.ts";
 import { DeviceSlot } from "../src/kernel/device.ts";
+import { recover } from "../src/kernel/recovery.ts";
 import { Scheduler, type SchedulerDeps } from "../src/kernel/scheduler.ts";
 import { parseWhen } from "../src/kernel/when.ts";
 import type { Logger } from "../src/log.ts";
@@ -415,6 +416,32 @@ describe("outbox", () => {
 			assert.equal(outbox.get(a.id)!.state, "terminal_failure");
 			assert.equal(outbox.get(a.id)!.last_error, "dismissed by owner_web");
 			assert.equal(sent, 0);
+		}
+	});
+
+	test("a message marked dismissed but left open is closed by startup recovery and the next pass, never sent", async () => {
+		for (const state of ["queued", "sending", "failed", "unknown"]) {
+			const db = openDb(":memory:");
+			let up = false;
+			let sent = 0;
+			const outbox = outboxOf(db, () => {
+				if (up) sent++;
+				return up
+					? { ok: true, level: "provider_accepted" }
+					: { ok: false, level: "none", retryable: true, error: "429" };
+			});
+			const a = await outbox.sendOwn({ key: "k", route: { channel: "telegram", chatId: 7 }, content: "hi" });
+			db.prepare("UPDATE actions SET state = ?, resolution = 'dismiss', resolved_by = 'owner_web'").run(state);
+			up = true;
+			await recover(db, outbox, { fail: async () => assert.fail("no job here") }, silentLogger);
+			if (state === "queued" || state === "sending")
+				assert.equal(outbox.get(a.id)!.state, "terminal_failure", `${state}, at startup`);
+			await outbox.dispatchDue();
+			assert.equal(outbox.get(a.id)!.state, "terminal_failure", state);
+			assert.equal(outbox.get(a.id)!.last_error, "dismissed by owner_web");
+			assert.equal(sent, 0, state);
+			await outbox.resolve(a.id, "resend", "owner_web");
+			assert.equal(outbox.get(a.id)!.state, "delivered", "a later Send again still sends it");
 		}
 	});
 

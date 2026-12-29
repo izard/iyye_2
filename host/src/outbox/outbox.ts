@@ -354,7 +354,7 @@ export class Outbox {
 				});
 			}
 		}
-		for (const row of this.actionsInState("queued", "failed", "unknown").filter(dismissed)) {
+		for (const row of this.actionsInState("failed", "unknown").filter(dismissed)) {
 			try {
 				this.terminal(row, `dismissed by ${row.resolved_by}`);
 			} catch (err) {
@@ -373,9 +373,7 @@ export class Outbox {
 		try {
 			this.settleBroken();
 			// Iyye's own messages queued while asleep, and anything broken off before it was sent.
-			for (const row of this.actionsInState("queued")) {
-				if (dismissed(row)) continue;
-				const { id } = row;
+			for (const { id } of this.actionsInState("queued")) {
 				await this.send(id).catch((err) =>
 					this.d.log.error("outbox: a queued action was not sent", { actionId: id, error: errorText(err) }),
 				);
@@ -548,6 +546,12 @@ export class Outbox {
 	// ---------------------------------------------------------------- internals
 
 	private async attempt(actionId: string): Promise<ActionRow> {
+		// Every send comes through here (a retry, startup recovery): what the owner dismissed is closed, never sent.
+		const waiting = this.get(actionId);
+		if (waiting?.state === "queued" && dismissed(waiting)) {
+			this.terminal(waiting, `dismissed by ${waiting.resolved_by}`);
+			return this.get(actionId)!;
+		}
 		const claimed = this.d.db
 			.prepare(
 				"UPDATE actions SET state = 'sending', attempts = attempts + 1, next_attempt_at = NULL WHERE id = ? AND state = 'queued'",
